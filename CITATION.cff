@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 type: software
 title: "LeavesTrack: a Mac app for measuring Sclerotinia lesions in detached-leaf assays"
-version: "0.1.1"
+version: "0.1.2"
 date-released: "2026-10-27"
 authors:
   - family-names: "Wang"

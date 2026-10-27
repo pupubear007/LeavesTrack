@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 COLS = ['dish', 'sample_id', 'host', 'genotype', 'isolate', 'treatment', 'replicate', 'inoculation_time', 'leaf_position', 'notes']
-MOCK = re.compile(r'^(nc|neg|mock|control|ctrl|agar|pda)\b|negative control|^nc[-_ .]?\d*$', re.I)
+MOCK = re.compile(r'(^|[\s_])(nc|neg|mock|control|ctrl|agar|pda)\b|negative control|(^|[\s_])nc[-_ .]?\d*$', re.I)
 SYN = {
     'sample_id': ['sample_id', 'sample id', 'sample', 'leaf id', 'id', 'code', 'sample no', 'sample #', 'label', 'dish label'],
     'host': ['host', 'crop', 'species', 'plant', 'host species'],
@@ -178,6 +178,16 @@ def convert(src):
             r['isolate'] = r['isolate'] if r['isolate'] and not MOCK.search(r['isolate']) else '-'
         if not r['treatment']:
             r['treatment'] = 'mock' if mock else 'inoculated'
+    # the same ID on two hosts (Gm NC-1 and Ha NC-1 in one experiment): the host becomes part of the ID
+    by_id = {}
+    for r in rows:
+        by_id.setdefault(r['sample_id'].upper(), set()).add(r['host'])
+    clash = [r for r in rows if len(by_id[r['sample_id'].upper()]) > 1 and r['host'] and
+             not r['sample_id'].upper().startswith(r['host'].upper())]
+    for r in clash:
+        r['sample_id'] = f"{r['host']} {r['sample_id']}"
+    if clash:
+        warn.append(f'{len(clash)} sample IDs used on two hosts: written with the host, e.g. {clash[0]["sample_id"]}')
     if derived:
         warn.append(f'isolate and rep taken from {derived} sample IDs (e.g. MNSS6-8 -> MNSS6, rep 8): check them')
     if bad_t:

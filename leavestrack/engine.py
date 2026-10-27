@@ -343,7 +343,7 @@ class Project:
         with self._lock:
             c = self.corrections()
             old = c.get(stem, {})
-            new = {k: v for k, v in old.items() if k in ('dishes', 'note', 'reviewed', 'excluded')}
+            new = {k: v for k, v in old.items() if k in ('dishes', 'note', 'reviewed', 'excluded', 'run', 'role')}
             lv = {}
             for n, e in (old.get('leaves') or {}).items():
                 if int(n) >= 1000:                          # leaves added by hand go
@@ -398,6 +398,27 @@ class Project:
             e['edited'] = time.strftime('%Y-%m-%d %H:%M:%S')
             write_json(self.path / 'corrections.json', c)
 
+    def assign(self, items, value):
+        """A person checked that these photos (stem#k, in order, one card) are one sample: set its dish on every photo
+        and make them one run, closed on both sides (the next photo starts its own run)."""
+        dish = self.resolve_dish(value) if value not in (None, '') else None
+        stems = [it.rsplit('#', 1)[0] for it in items]
+        order = [f.stem for f in self.photos()]
+        for i, it in enumerate(items):
+            stem, k = it.rsplit('#', 1)
+            kw = {}
+            if k == '0':
+                kw['run'] = 'new' if i == 0 else 'join'
+            self.set_correction(stem, dishes={k: dish}, **kw)
+        last = stems[-1]
+        if last in order and order.index(last) + 1 < len(order):
+            nxt = order[order.index(last) + 1]
+            info = self.runs()[0]
+            if nxt not in stems and nxt in info and not info[nxt]['has_label'] and \
+                    (self.corrections().get(nxt, {}).get('run') != 'new'):
+                self.set_correction(nxt, run='new')
+        return dish
+
     def save_mask(self, stem, n, kind, mask):
         """Store a redrawn leaf / lesion outline (uint8 0/1 at working size) as a new file; returns its name."""
         name = f"{stem}__{n}__{kind}__{time.strftime('%Y%m%d%H%M%S')}{int(time.time() * 1000) % 1000:03d}.png"
@@ -417,9 +438,7 @@ class Project:
             new = {}
             if keep_ids:
                 for stem, e in c.items():
-                    k = {}
-                    if e.get('dishes'):
-                        k['dishes'] = e['dishes']
+                    k = {kk: e[kk] for kk in ('dishes', 'run', 'role') if e.get(kk)}
                     lv = {n: {'position': x['position']} for n, x in (e.get('leaves') or {}).items()
                           if 'position' in x and int(n) < 1000}
                     if lv:
@@ -449,16 +468,17 @@ class Project:
         if not rows:
             raise RuntimeError('no sample map with dish numbers, so dish numbers cannot be checked')
         crops, markers = [], {}
-        for f in self.photos():
-            rec = self.record(f.stem)
-            if not rec or rec.get('status') != 'ok':
-                continue
-            for c in rec.get('containers', []):
-                item = f"{f.stem}#{c['k']}"
-                lc = self.path / 'labels' / c['label_crop'] if c.get('label_crop') else None
-                crops.append((item, lc if lc and lc.exists() else None))
-                if c.get('markers'):
-                    markers[item] = c['markers']
+        info, runs = self.runs()
+        for r in runs:
+            stems = r if info[r[0]].get('multi') else [info[r[0]]['label_stem']]
+            for st in stems:
+                rec = self.record(st)
+                for c in (rec.get('containers', []) if info[st].get('multi') else rec.get('containers', [])[:1]):
+                    item = f"{st}#{c['k']}"
+                    lc = self.path / 'labels' / c['label_crop'] if c.get('label_crop') else None
+                    crops.append((item, lc if lc and lc.exists() else None))
+                    if c.get('markers'):
+                        markers[item] = c['markers']
         reader = reader or self.cfg.get('dish_reader') or labelread.default_reader()
         if reader not in labelread.available_readers():
             reader = labelread.default_reader()
@@ -500,6 +520,65 @@ class Project:
             les = (np.isin(cls, LS.LESION) & (lf > 0)).astype(np.uint8)
         return lf, les, cls, (x, y)
 
+    # ---- runs: the photos of one dish taken one after another (lid on with its label, then lid off)
+    def runs(self):
+        """Photos in order, grouped into runs = one dish each. A photo with a label starts a run; photos without a
+        label join the run before them (one per run: two label-less photos in a row are two dishes). A person can
+        override where a run starts (corrections 'run': 'new' | 'join') and a photo's role ('label' | 'dish').
+        Returns {stem: dict(run, role, has_label, dish, source, guess, conf, label_stem)} and the list of runs."""
+        key = (len(self.photos()), _mtime(self.path / 'cache'), _mtime(self.path / 'corrections.json'),
+               _mtime(self.path / 'dish_auto.json'))
+        if getattr(self, '_runs', (None,))[0] == key:
+            return self._runs[1], self._runs[2]
+        cors, auto = self.corrections(), self.dish_auto()
+        info, runs = {}, []
+        for f in self.photos():
+            rec = self.record(f.stem)
+            if not rec or rec.get('status') != 'ok':
+                continue
+            cs = rec.get('containers') or [{}]
+            if len(cs) > 1:                                 # several dishes in one photo: each dish is its own sample
+                info[f.stem] = dict(run=len(runs), role='dish', has_label=True, multi=True)
+                runs.append([f.stem]); continue
+            has_label = bool(cs[0].get('label_crop') or cs[0].get('markers'))
+            c = cors.get(f.stem, {})
+            new = has_label or not runs or any(not info[s]['has_label'] for s in runs[-1]) or \
+                any(info[s].get('multi') for s in runs[-1])
+            if c.get('run') == 'new':
+                new = True
+            elif c.get('run') == 'join' and runs:
+                new = False
+            if new:
+                runs.append([])
+            runs[-1].append(f.stem)
+            info[f.stem] = dict(run=len(runs) - 1, has_label=has_label)
+        for ri, r in enumerate(runs):
+            plain = [s for s in r if not info[s]['has_label']]
+            for s in r:
+                c = cors.get(s, {})
+                role = info[s].get('role') or ('label' if info[s]['has_label'] and plain else 'dish')
+                info[s]['role'] = c.get('role') or role
+            # the dish of the run: a checked number on any of its photos, else a printed marker, else the reader's guess
+            dish = src = guess = conf = ''
+            label_stem = next((s for s in r if info[s]['has_label']), r[0])
+            for s in r:
+                ch = (cors.get(s, {}).get('dishes') or {}).get('0')
+                if ch:
+                    dish, src = ch, 'checked'; break
+            if not dish:
+                for s in r:
+                    rec = self.record(s)
+                    if rec and (rec.get('containers') or [{}])[0].get('dish'):
+                        dish, src = rec['containers'][0]['dish'], 'marker'; break
+            au = auto.get(f'{label_stem}#0', {})
+            guess, conf = au.get('plot', ''), au.get('conf', '')
+            if not dish and au.get('plot') and au.get('auto'):
+                dish, src = au['plot'], 'auto'
+            for s in r:
+                info[s].update(dish=dish, source=src, guess=guess, conf=conf, label_stem=label_stem, n_in_run=len(r))
+        self._runs = (key, info, runs)
+        return info, runs
+
     def view(self, stem, _cors=None, _auto=None, detail=False):
         """Photo-level dict + list of leaves with corrections applied (dish numbers, positions, outlines, values)."""
         rec = self.record(stem)
@@ -514,6 +593,9 @@ class Project:
         if v['status'] != 'ok':
             return v
         dish_of = {}
+        rinfo = self.runs()[0].get(stem, {})
+        v.update(role=rinfo.get('role', 'dish'), run=rinfo.get('run'), label_stem=rinfo.get('label_stem', ''),
+                 n_in_run=rinfo.get('n_in_run', 1), has_label=rinfo.get('has_label', False))
         for c in rec.get('containers', []):
             au = auto.get(f"{stem}#{c['k']}", {})
             checked = (cor.get('dishes') or {}).get(str(c['k']))
@@ -521,10 +603,15 @@ class Project:
                 dish, src = checked, 'checked'
             elif c.get('dish'):
                 dish, src = c['dish'], 'marker'
+            elif c['k'] == 0 and rinfo.get('dish'):                    # from the run (the label photo before it)
+                dish, src = rinfo['dish'], rinfo['source']
+                au = dict(plot=rinfo.get('guess', ''), conf=rinfo.get('conf', ''))
             elif au.get('plot') and au.get('auto'):
                 dish, src = au['plot'], 'auto'
             else:
                 dish, src = '', ''
+                if c['k'] == 0 and rinfo.get('guess'):
+                    au = dict(plot=rinfo['guess'], conf=rinfo.get('conf', ''))
             dish_of[c['k']] = dish
             v['dishes'].append(dict(k=c['k'], kind=c['kind'], dish=dish, source=src, guess=au.get('plot', ''),
                                     sample_id=self.sample(dish, '1').get('sample_id', '') if dish else '',
@@ -587,7 +674,7 @@ class Project:
                 continue
             lv = [l for l in v['leaves'] if not l['excluded']]
             pcts = [l['pct_diseased'] for l in lv if l.get('pct_diseased') is not None]
-            v2 = {k: v[k] for k in ('stem', 'image', 'status', 'error', 'flags', 'excluded', 'reviewed', 'note', 'px_per_cm')}
+            v2 = {k: v[k] for k in ('stem', 'image', 'status', 'error', 'flags', 'excluded', 'reviewed', 'note', 'px_per_cm', 'role', 'run')}
             v2.update(dishes=', '.join(d['dish'] or '?' for d in v['dishes']),
                       samples=', '.join(sorted({l['sample_id'] for l in lv if l['sample_id']})),
                       dish_ok=all(d['dish'] for d in v['dishes']),
@@ -604,7 +691,7 @@ class Project:
         rows, cors, auto = [], self.corrections(), self.dish_auto()
         for f in self.photos():
             v = self.view(f.stem, cors, auto)
-            if not v or v['status'] != 'ok' or v['excluded']:
+            if not v or v['status'] != 'ok' or v['excluded'] or v.get('role') == 'label':
                 continue
             for l in v['leaves']:
                 if l['excluded']:

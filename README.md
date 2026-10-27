@@ -66,8 +66,14 @@ Other headers are recognised too (`Label`, `Plate`, `Cultivar`, `Rep`, `Inoculat
    the app reads, so the sample is certain. Print at 100 %.
 3. **Measure all new photos.** Photos are measured on several processor cores, a few seconds each.
 4. Open a time point:
-   - **Dish labels:** dishes without a printed label are read from the handwriting with Apple's reader. Confirm with
-     Enter, or type the sample ID.
+   - **Dish labels:** one card per dish. Photos taken one after another of the same dish are grouped together: the
+     closed dish with its label (lid on), then the open dish (lid off).
+     - In a pair, the label photo only gives the sample ID; the open-dish photo is measured. A single lid-on photo
+       with its label is measured as it is.
+     - Handwritten labels are read with Apple's reader. Confirm a card with Enter, or type the sample ID.
+     - Like SoyPheno: **not this sample** and **new sample from here** fix a card, **drag a photo onto another
+       card** to give it that card's sample, and **↻** turns photos (also in the zoom view).
+     - A photo's role can be changed on its page ("This photo only shows the label").
    - **Photos & review:** see the outlines on each photo, override a value, exclude a leaf or photo, **Measure by
      hand** (length, angle, set scale). Use **Undo last save** or **Reset to automatic** to go back.
    - **Redraw outline**, for a leaf or its lesion:

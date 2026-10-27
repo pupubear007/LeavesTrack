@@ -106,8 +106,8 @@ def _counts(p):
     if hit and hit[0] == key:
         return hit[1]
     rows = p.table()
-    ok = [v for v in rows if v.get('status') == 'ok']
-    c = dict(photos=len(rows), measured=len(ok), failed=sum(v.get('status') == 'failed' for v in rows),
+    ok = [v for v in rows if v.get('status') == 'ok' and v.get('role') != 'label']
+    c = dict(photos=len(rows), measured=sum(v.get('status') == 'ok' for v in rows), label_photos=len(rows) - len(ok) - sum(v.get('status') != 'ok' for v in rows), failed=sum(v.get('status') == 'failed' for v in rows),
              flagged=sum(bool(v.get('flags')) or v.get('leaf_flags', 0) > 0 for v in ok),
              leaves=sum(v.get('n_leaves', 0) for v in ok if not v.get('excluded')),
              dish_ok=sum(bool(v.get('dish_checked')) for v in ok), reviewed=sum(bool(v.get('reviewed')) for v in rows),
@@ -391,6 +391,8 @@ def api_photo_save(p_id, stem):
             kw[k] = True if d[k] else None
     if 'measures' in d:
         kw['measures'] = d['measures'] or None
+    if 'role' in d:
+        kw['role'] = d['role'] if d['role'] in ('label', 'dish') else None
     leaves = {}
     for n, e in (d.get('leaves') or {}).items():
         f = {}
@@ -517,6 +519,42 @@ def api_dishcards(p_id):
                             has_crop=bool(d['label_crop'])))
     dishes = [dict(dish=r['dish'], sample_id=r['sample_id']) for r in p.samplemap() if r['leaf_position'] in ('1', '')]
     return jsonify(cards=out, dishes=dishes)
+
+
+@app.get('/api/p/<p_id>/labelrows')
+def api_labelrows(p_id):
+    """One row per photo (per dish when a photo holds several), in photo order, for the Dish labels page."""
+    p = project(p_id)
+    info, runs = p.runs()
+    cors = p.corrections()
+    out = []
+    for r in runs:
+        for st in r:
+            rec = p.record(st)
+            v = p.view(st, cors)
+            for d in v['dishes']:
+                own = (cors.get(st, {}).get('dishes') or {}).get(str(d['k']))
+                weak = d['source'] not in ('checked', 'marker', 'auto') and (not d['guess'] or
+                                                                              float(d['conf'] or 0) < 0.3)
+                state = 'checked' if d['source'] == 'checked' else 'marker' if d['source'] == 'marker' else \
+                    'auto' if d['source'] == 'auto' else 'none' if weak else 'check'
+                if weak:                                   # a blind guess from the photo order alone: not shown
+                    d = dict(d, guess='', guess_sample='')
+                out.append(dict(item=f"{st}#{d['k']}", stem=st, k=d['k'], image=v['image'], run=info[st]['run'],
+                                role=info[st]['role'], has_label=info[st]['has_label'], has_crop=bool(d['label_crop']),
+                                label_name=f"{st}_{d['k']}", value=d['sample_id'] or d['dish'],
+                                guess=d['guess_sample'] or d['guess'], conf=d['conf'], state=state, own=bool(own),
+                                n_leaves=d['n_leaves']))
+    dishes = [dict(dish=r['dish'], sample_id=r['sample_id']) for r in p.samplemap() if r['leaf_position'] in ('1', '')]
+    return jsonify(rows=out, dishes=dishes)
+
+
+@app.post('/api/p/<p_id>/cards')
+def api_cards(p_id):
+    """{cards: [{items: ['<stem>#<k>', ...], value: 'MNSS6-8' or dish number}]}: each card is one sample."""
+    p = project(p_id)
+    done = [p.assign(c['items'], c.get('value')) for c in (request.json or {}).get('cards', []) if c.get('items')]
+    return jsonify(ok=True, dishes=done)
 
 
 @app.post('/api/p/<p_id>/dishes')

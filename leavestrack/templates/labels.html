@@ -2,32 +2,36 @@
 {% set active = 'labels' %}
 {% block body %}
 <h1>Dish labels</h1>
-<p class="sub">One card per dish in each photo. Dishes with a printed label are known for certain. For the others, check the
-sample ID read from the handwritten label and click <b>✓ Confirm</b> (or press <kbd>Enter</kbd> to confirm and move on), or type
-the sample ID (e.g. MNSS6-8) or dish number over it.
-Click a picture to zoom in on the label or the whole photo.
-<span class="tag ok">marker</span> printed label, certain ·
-<span class="tag info">auto</span> read clearly from handwriting (Apple's reader on your Mac) ·
-<span class="tag warn">check</span> a guess, not used until confirmed.</p>
+<p class="sub">Photos of one dish taken one after another (the closed dish with its label, then the open dish) are grouped
+into one card. Check the sample ID and click <b>✓ Confirm</b> (or press <kbd>Enter</kbd>) to confirm it for every photo in the
+card, or type over it (sample ID such as MNSS6-8, or the dish number). If one photo in a card is another dish, click
+<b>not this sample</b> under it: it gets its own card. Or <b>drag a photo onto another card</b> to give it that card's sample. If
+the second half of a card is another dish, click <b>new sample from here</b> under its first photo. Click a photo to zoom in;
+<b>↻</b> turns photos. <span class="tag">label</span> = photo that only shows the label (not measured) ·
+<span class="tag ok">measured</span> = photo that is measured.
+<span class="tag ok">marker</span> printed label, certain · <span class="tag info">auto</span> read clearly · <span class="tag warn">check</span> a guess, not used until confirmed.</p>
 <div class="filters" id="filters">
   <button data-f="check" class="on">Needs checking</button>
   <button data-f="all">All dishes</button>
+  <button data-v="photos" id="photoview" title="one card per photo instead of per dish">One card per photo</button>
   <span style="margin-left:auto" class="row">
-    <label class="hint">picture size <input type="range" id="thsize" min="120" max="420" step="10" oninput="setThumb(this.value)" style="width:110px;vertical-align:middle"></label>
-    <select id="reader" title="how handwritten dish numbers are read" style="max-width:300px"></select>
-    <button id="detect">Read dish numbers</button>
+    <label class="hint" title="make the photos on this page bigger or smaller">photo size <input type="range" id="thsize" min="120" max="420" step="10" oninput="setThumb(this.value)" style="width:110px;vertical-align:middle"></label>
+    <select id="reader" title="how handwritten labels are read" style="max-width:300px"></select>
+    <button id="detect">Read labels</button>
   </span>
 </div>
 <div class="row" style="justify-content:space-between;margin:-4px 0 10px">
   <div class="okmsg" id="busy" style="margin:0"></div><span class="hint" id="cnt"></span>
 </div>
 <datalist id="dishlist"></datalist>
-<div id="cards" class="labels"></div>
+<div id="labs"></div>
 <div class="zv" id="lb">
   <div class="zvbar">
     <b id="lbcap"></b>
     <div class="seg"><button id="zvlab" class="on" onclick="zvShow('label')">Label</button><button id="zvph" onclick="zvShow('photo')">Whole photo</button></div>
     <button onclick="zvZoom(1/1.4)">−</button><button onclick="zvZoom(1.4)">+</button><button onclick="zvFit()">Fit</button>
+    <button onclick="zvRot()" title="turn a quarter turn">↻</button>
+    <button onclick="zvStep(-1)" title="previous photo (←)">←</button><button onclick="zvStep(1)" title="next photo (→)">→</button>
     <span class="hint" style="margin-left:auto">pinch or scroll to zoom · drag to move · Esc closes</span>
     <button class="primary" onclick="zvClose()">Close</button>
   </div>
@@ -35,85 +39,200 @@ Click a picture to zoom in on the label or the whole photo.
 </div>
 <script>
 const P = '{{ p_id }}';
-let cards = [], filt = 'check';
-const pct = c => c === '' || c === undefined ? '' : Math.round(100 * c) + '%';
-const state = c => c.source === 'checked' ? 'checked' : c.source === 'marker' ? 'marker' : c.source === 'auto' ? 'auto' : c.guess ? 'check' : 'none';
-const tagOf = c => { const s = state(c); return s === 'checked' ? '<span class="tag ok">checked</span>' : s === 'marker' ? '<span class="tag ok">marker</span>'
-  : s === 'auto' ? `<span class="tag info">auto ${pct(c.conf)}</span>` : s === 'check' ? `<span class="tag warn">check · ${pct(c.conf)}</span>` : '<span class="tag bad">not read</span>'; };
-const key = c => `${c.stem}#${c.k}`;
-function imgSrc(c, w) { return c.has_crop ? `/img/${P}/label/${c.stem}_${c.k}?w=${w}` : `/img/${P}/photo/${c.stem}?w=${w}`; }
-function draw() {
-  const show = cards.map((c, i) => [c, i]).filter(([c]) => filt === 'all' || ['check', 'none'].includes(state(c)));
-  $('#cards').innerHTML = show.map(([c, i]) => `<div class="lab ${state(c)}" data-i="${i}">
-      <img src="${imgSrc(c, 500)}" loading="lazy" onclick="zoom(${i})" style="height:calc(var(--th,150px) * .85);cursor:zoom-in" title="click to zoom in">
-      <div class="n">${c.image}${c.n_in_photo > 1 ? ` · dish ${c.k + 1} of ${c.n_in_photo}` : ''} · ${c.n_leaves} leaves ${tagOf(c)}</div>
-      <div class="row"><input type="text" list="dishlist" data-i="${i}" value="${c.sample_id || c.guess_sample || c.dish || c.guess || ''}" placeholder="sample ID or dish no."
-        class="${['checked', 'marker'].includes(state(c)) ? 'done' : state(c) === 'check' ? 'sugg' : ''}">
-        <button class="primary" onclick="confirmCard(${i})">✓</button></div></div>`).join('')
-    || `<div class="empty">${filt === 'check' ? 'Nothing left to check.' : 'No dishes.'}</div>`;
-  $$('#cards input').forEach(inp => inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); confirmCard(+inp.dataset.i); } });
-  const n = s => cards.filter(c => state(c) === s).length;
-  $('#cnt').textContent = `${cards.length} dishes · ${n('marker')} by marker · ${n('checked')} checked · ${n('auto')} auto · ${n('check') + n('none')} need checking`;
+let rows = [], filt = 'check', perPhoto = false, splits = new Set(), alone = new Set(), runs = [];
+const pct = c => c === '' || c === undefined || c === null ? '' : Math.round(100 * c) + '%';
+const val = v => v.value || v.guess || '';
+function tag(s, v) {
+  return s === 'checked' ? '<span class="tag ok">checked</span>' : s === 'marker' ? '<span class="tag ok">marker</span>'
+    : s === 'auto' ? `<span class="tag info">auto ${v ? pct(v.conf) : ''}</span>`
+    : s === 'check' ? `<span class="tag warn">check${v ? ' · ' + pct(v.conf) : ''}</span>` : '<span class="tag bad">not read</span>';
 }
-async function confirmCard(i) {
-  const inp = $(`#cards input[data-i="${i}"]`), dish = inp.value.trim();
-  if (!dish) { inp.focus(); inp.placeholder = 'type the sample ID'; return; }
-  const all = [...$$('#cards input')], j = all.indexOf(inp);
-  await api(`/api/p/${P}/dishes`, { items: { [key(cards[i])]: dish } });
-  cards = (await api(`/api/p/${P}/dishcards`)).cards; draw();
-  const nx = $$('#cards input')[filt === 'all' ? j + 1 : j];
+const roleTag = v => v.role === 'label' ? '<span class="tag" title="only shows the label: not measured">label</span>' : '<span class="tag ok" title="this photo is measured">measured</span>';
+function buildRuns() {
+  // cards follow the app's runs (a label photo + the photos after it); "not this sample" pulls a photo into its own
+  // card right after the card it came from; "new sample from here" splits a card
+  const base = [], pulled = new Map();
+  rows.forEach(v => {
+    const last = base[base.length - 1];
+    if (!perPhoto && alone.has(v.item) && last) { (pulled.get(last) || pulled.set(last, []).get(last)).push(v); return; }
+    if (!perPhoto && last && !splits.has(v.item) && v.run === last.run) last.items.push(v);
+    else base.push({ run: v.run, value: splits.has(v.item) || alone.has(v.item) ? '' : val(v), items: [v] });
+  });
+  runs = [];
+  base.forEach(r => { runs.push(r); (pulled.get(r) || []).forEach(v => runs.push({ run: null, value: '', items: [v], pulled: true })); });
+  runs.forEach(r => {
+    const st = r.items.map(v => v.state);
+    r.value = r.value || r.items.map(val).find(x => x) || '';
+    r.state = st.every(s => s === 'checked' || s === 'marker') ? (st.includes('marker') && !st.includes('checked') ? 'marker' : 'checked')
+      : st.every(s => s !== 'check' && s !== 'none') ? 'auto' : (st.every(s => s === 'none') ? 'none' : 'check');
+    if (r.pulled || r.items.some(v => splits.has(v.item))) r.state = r.state === 'checked' ? 'check' : r.state;
+  });
+}
+function thumbSrc(v, w) { return v.has_crop ? `/img/${P}/label/${v.label_name}?w=${w}` : `/img/${P}/photo/${v.stem}?w=${w}`; }
+function draw() {
+  buildRuns();
+  const show = runs.map((r, i) => [r, i]).filter(([r]) => filt === 'all' || r.state === 'check' || r.state === 'none');
+  $('#labs').innerHTML = show.map(([r, i]) => {
+    const a = r.items[0].image, b = r.items[r.items.length - 1].image;
+    const thumbs = r.items.map((v, k) => `<div class="th" draggable="true" data-item="${v.item}" title="drag onto another card to give it that card's sample">
+        <img draggable="false" data-rs="${v.stem}" style="${rotCss(v.stem)}" loading="lazy" src="${thumbSrc(v, 500)}"
+          onerror="this.src='/img/${P}/photo/${v.stem}?w=400'" onclick="zoom('${v.item}')" title="${v.image}: click to zoom in">
+        <div class="hint">${v.image.replace(/\.[^.]+$/, '')} ${roleTag(v)} <a href="#" class="rot1" onclick="rotOne('${v.stem}');return false" title="turn this photo a quarter turn">↻</a>
+          <a href="/p/${P}/photo/${v.stem}" title="open the photo with its outlines">open</a></div>
+        ${r.items.length > 1 && !perPhoto ? `<a href="#" class="hint" onclick="pullOut('${v.item}');return false" title="this photo shows another dish: give it its own card">not this sample</a>` : ''}
+        ${k > 0 && !perPhoto ? `<br><a href="#" class="hint" onclick="split('${v.item}');return false" title="this and the following photos are another dish">new sample from here</a>` : ''}</div>`).join('');
+    return `<div class="run ${r.state}${r.pulled ? ' pulled' : ''}" data-i="${i}"><div class="runhead"><b>${r.pulled ? 'taken out: ' : ''}${r.items.length} photo${r.items.length > 1 ? 's' : ''}</b>
+        <span class="hint">${a}${r.items.length > 1 ? ' – ' + b : ''}</span> ${tag(r.state, r.items[0])}
+        <button class="rotbtn" onclick="rotRun(${i})" title="turn the photos in this card a quarter turn">↻</button>
+        <input type="text" list="dishlist" data-i="${i}" value="${r.value}" placeholder="sample ID" class="${r.state === 'checked' || r.state === 'marker' ? 'done' : r.state === 'check' ? 'sugg' : ''}">
+        <button class="primary" onclick="confirmRun(${i})" title="this sample is right for every photo in this card (Enter)">${r.state === 'checked' ? '✓ Confirmed' : '✓ Confirm'}</button></div>
+        <div class="thumbs">${thumbs}</div></div>`;
+  }).join('') || `<div class="empty">${filt === 'check' ? 'Nothing left to check.' : 'No photos.'}</div>`;
+  $$('#labs .runhead input').forEach(inp => {
+    inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); confirmRun(+inp.dataset.i); } };
+  });
+  count();
+}
+// ---- drag a photo onto another card: it gets that card's sample
+let dragItem = null;
+$('#labs').addEventListener('dragstart', e => {
+  const th = e.target.closest && e.target.closest('.th'); if (!th) return;
+  dragItem = th.dataset.item; e.dataTransfer.setData('text/plain', dragItem); e.dataTransfer.effectAllowed = 'move';
+  th.classList.add('dragging');
+});
+$('#labs').addEventListener('dragend', () => { dragItem = null; $$('.dragging,.drop').forEach(el => el.classList.remove('dragging', 'drop')); });
+$('#labs').addEventListener('dragover', e => {
+  const c = e.target.closest && e.target.closest('.run'); if (!c || !dragItem) return;
+  e.preventDefault(); $$('.run.drop').forEach(el => el !== c && el.classList.remove('drop')); c.classList.add('drop');
+});
+$('#labs').addEventListener('dragleave', e => { const c = e.target.closest && e.target.closest('.run'); if (c && !c.contains(e.relatedTarget)) c.classList.remove('drop'); });
+$('#labs').addEventListener('drop', async e => {
+  const c = e.target.closest && e.target.closest('.run'); if (!c || !dragItem) return;
+  e.preventDefault(); c.classList.remove('drop');
+  const r = runs[+c.dataset.i], item = dragItem; dragItem = null;
+  if (r.items.some(v => v.item === item)) return;
+  const value = (c.querySelector('.runhead input').value || r.value || '').trim();
+  if (!value) { const i = c.querySelector('.runhead input'); i.focus(); i.placeholder = 'type the sample first'; return; }
+  await api(`/api/p/${P}/cards`, { cards: [{ items: [item], value }] });
+  const v = rows.find(x => x.item === item);
+  show($('#busy'), `${v.image} is now ${value}.`); alone.delete(item); splits.delete(item); await reload();
+});
+document.addEventListener('dragover', e => {
+  if (!dragItem) return;
+  if (e.clientY < 90) window.scrollBy(0, -25); else if (e.clientY > innerHeight - 70) window.scrollBy(0, 25);
+});
+// ---- rotate photos (display only; remembered on this computer)
+const ROTKEY = 'lt_rot_' + P;
+let ROT = { per: {} };
+try { ROT = Object.assign(ROT, JSON.parse(localStorage.getItem(ROTKEY) || '{}')); } catch (e) {}
+const rotOf = stem => (ROT.per[stem] || 0) % 360;
+const rotCss = stem => { const d = rotOf(stem); return d ? `transform:rotate(${d}deg)${d % 180 ? ' scale(.8)' : ''}` : ''; };
+function rotSave() {
+  try { localStorage.setItem(ROTKEY, JSON.stringify(ROT)); } catch (e) {}
+  $$('#labs img[data-rs]').forEach(im => im.setAttribute('style', rotCss(im.dataset.rs)));
+}
+function rotRun(i) { runs[i].items.forEach(v => ROT.per[v.stem] = ((ROT.per[v.stem] || 0) + 90) % 360); rotSave(); }
+function rotOne(stem) { ROT.per[stem] = ((ROT.per[stem] || 0) + 90) % 360; rotSave(); }
+async function confirmRun(i) {
+  const inp = $(`#labs .runhead input[data-i="${i}"]`), value = inp.value.trim();
+  if (!value) { inp.focus(); inp.placeholder = 'type the sample ID'; return; }
+  const all = [...$$('#labs .runhead input')], j = all.indexOf(inp);
+  await api(`/api/p/${P}/cards`, { cards: [{ items: runs[i].items.map(v => v.item), value }] });
+  runs[i].items.forEach(v => { splits.delete(v.item); alone.delete(v.item); });
+  await reload();
+  const nx = $$('#labs .runhead input')[filt === 'all' ? j + 1 : j];
   if (nx) { nx.focus(); nx.select(); nx.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
 }
-// ---- zoom viewer
-const ZV = { i: 0, kind: 'label', s: 1, x: 0, y: 0 };
-function zoom(i) { ZV.i = i; $('#lb').style.display = 'flex'; zvShow(cards[i].has_crop ? ZV.kind : 'photo'); }
+function pullOut(item) {
+  alone.add(item); draw();
+  const c = [...$$('#labs .run')].find(el => el.classList.contains('pulled') && el.innerHTML.includes(`'${item}'`));
+  if (c) { c.querySelector('input').focus(); c.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+}
+function split(item) { splits.add(item); draw(); const c = [...$$('#labs .run')].find(el => el.innerHTML.includes(`'${item}'`)); if (c) c.querySelector('input').focus(); }
+// ---- zoom viewer: label crop or whole photo, zoom, move, turn, arrows step through photos
+const ZV = { item: null, kind: 'label', s: 1, x: 0, y: 0 };
+const zrow = () => rows.find(r => r.item === ZV.item);
+function zoom(item) { ZV.item = item; $('#lb').style.display = 'flex'; zvShow(ZV.kind); }
 function zvClose() { $('#lb').style.display = 'none'; }
 function zvShow(kind) {
-  const c = cards[ZV.i]; ZV.kind = kind;
-  $('#zvlab').classList.toggle('on', kind === 'label'); $('#zvph').classList.toggle('on', kind === 'photo');
-  $('#lbcap').textContent = `${c.image} · ${c.sample_id || c.guess_sample || 'sample ?'}`;
+  const v = zrow(); ZV.kind = kind;
+  const useLabel = kind === 'label' && v.has_crop;
+  $('#zvlab').classList.toggle('on', useLabel); $('#zvph').classList.toggle('on', !useLabel);
+  $('#lbcap').textContent = `${v.image} · ${val(v) || 'sample not known yet'}${kind === 'label' && !v.has_crop ? ' (no label in this photo - whole photo)' : ''}`;
   const im = $('#lbimg'); im.onload = zvFit;
-  im.src = kind === 'label' && c.has_crop ? `/img/${P}/label/${c.stem}_${c.k}` : `/img/${P}/qc/${c.stem}?w=1800`;
+  im.src = useLabel ? `/img/${P}/label/${v.label_name}` : `/img/${P}/photo/${v.stem}?w=3000`;
 }
-function zvApply() { $('#lbimg').style.transform = `translate(${ZV.x}px,${ZV.y}px) scale(${ZV.s})`; }
-function zvFit() { const im = $('#lbimg'), b = $('#zvbody').getBoundingClientRect(); ZV.s = Math.min(b.width / im.naturalWidth, b.height / im.naturalHeight) * 0.95; ZV.x = ZV.y = 0; zvApply(); }
-function zvZoom(f, cx, cy) { cx = cx || 0; cy = cy || 0; const ns = Math.max(0.05, Math.min(30, ZV.s * f)), k = ns / ZV.s; ZV.x = cx - (cx - ZV.x) * k; ZV.y = cy - (cy - ZV.y) * k; ZV.s = ns; zvApply(); }
+function zvApply() { $('#lbimg').style.transform = `translate(${ZV.x}px,${ZV.y}px) scale(${ZV.s}) rotate(${rotOf(zrow().stem)}deg)`; }
+function zvFit() {
+  const im = $('#lbimg'), b = $('#zvbody').getBoundingClientRect(), d = rotOf(zrow().stem) % 180;
+  const w = d ? im.naturalHeight : im.naturalWidth, h = d ? im.naturalWidth : im.naturalHeight;
+  ZV.s = Math.min(b.width / w, b.height / h) * 0.95; ZV.x = ZV.y = 0; zvApply();
+}
+function zvZoom(f, cx, cy) {
+  cx = cx || 0; cy = cy || 0; const ns = Math.max(0.05, Math.min(30, ZV.s * f)), k = ns / ZV.s;
+  ZV.x = cx - (cx - ZV.x) * k; ZV.y = cy - (cy - ZV.y) * k; ZV.s = ns; zvApply();
+}
+function zvRot() { rotOne(zrow().stem); zvFit(); }
+function zvStep(d) {
+  const list = runs.flatMap(r => r.items.map(v => v.item)), i = list.indexOf(ZV.item);
+  if (i >= 0 && list[i + d]) { ZV.item = list[i + d]; zvShow(ZV.kind); }
+}
 (() => {
   const body = $('#zvbody'); let drag = null;
-  body.addEventListener('wheel', e => { e.preventDefault(); const r = body.getBoundingClientRect();
-    zvZoom(Math.exp(-e.deltaY / (e.ctrlKey ? 100 : 300)), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2); }, { passive: false });
-  body.addEventListener('mousedown', e => { drag = [e.clientX, e.clientY, ZV.x, ZV.y]; e.preventDefault(); });
+  body.addEventListener('wheel', e => {
+    e.preventDefault(); const r = body.getBoundingClientRect();
+    const cx = e.clientX - r.left - r.width / 2, cy = e.clientY - r.top - r.height / 2;
+    if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > Math.abs(e.deltaX)) zvZoom(Math.exp(-e.deltaY / (e.ctrlKey ? 100 : 300)), cx, cy);
+    else { ZV.x -= e.deltaX; zvApply(); }
+  }, { passive: false });
+  body.addEventListener('mousedown', e => { drag = [e.clientX, e.clientY, ZV.x, ZV.y]; body.style.cursor = 'grabbing'; e.preventDefault(); });
   window.addEventListener('mousemove', e => { if (drag) { ZV.x = drag[2] + e.clientX - drag[0]; ZV.y = drag[3] + e.clientY - drag[1]; zvApply(); } });
-  window.addEventListener('mouseup', () => { drag = null; });
+  window.addEventListener('mouseup', () => { drag = null; body.style.cursor = 'grab'; });
+  body.addEventListener('dblclick', e => { const r = body.getBoundingClientRect(); zvZoom(2, e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2); });
 })();
-document.addEventListener('keydown', e => {
-  if ($('#lb').style.display !== 'flex') return;
-  if (e.key === 'Escape') zvClose(); else if (e.key === '+' || e.key === '=') zvZoom(1.4); else if (e.key === '-') zvZoom(1 / 1.4); else if (e.key === '0') zvFit();
-});
-function setThumb(px) { document.documentElement.style.setProperty('--th', px + 'px'); try { localStorage.setItem('lt_thumb', px); } catch (e) {} }
-(() => { let px = 170; try { px = +localStorage.getItem('lt_thumb') || 170; } catch (e) {} $('#thsize').value = px; setThumb(px); })();
-async function load() {
-  const j = await api(`/api/p/${P}/dishcards`);
-  cards = j.cards;
+function count() {
+  const n = s => runs.filter(r => r.state === s).length;
+  const lab = rows.filter(v => v.role === 'label').length;
+  $('#cnt').textContent = `${rows.length} photos (${lab} label-only) in ${runs.length} ${perPhoto ? 'cards' : 'samples'} · ${n('checked')} checked · ${n('marker')} by marker · ${n('auto')} auto · ${n('check') + n('none')} need checking`;
+}
+async function reload() {
+  const j = await api(`/api/p/${P}/labelrows`);
+  rows = j.rows;
   $('#dishlist').innerHTML = j.dishes.map(d => `<option value="${d.sample_id}" label="dish ${d.dish}">`).join('');
-  if (!cards.length) { $('#cards').innerHTML = '<div class="empty">Measure the photos first - the label crops are made while measuring.</div>'; return; }
+  draw();
+}
+async function load() {
+  await reload();
+  if (!rows.length) { $('#labs').innerHTML = '<div class="empty">Measure the photos first - the label crops are made while measuring.</div>'; return; }
   const rd = await api(`/api/p/${P}/readers`);
   $('#reader').innerHTML = Object.entries(rd.readers).map(([k, t]) => `<option value="${k}" ${k === rd.current ? 'selected' : ''}>${t}</option>`).join('')
     || '<option value="">No handwriting reader on this computer (printed labels only)</option>';
   const st = await api(`/api/p/${P}/detect_status`);
   if (st.running) return poll();
-  draw();
 }
 async function detect() { await api(`/api/p/${P}/detect_dishes`, { reader: $('#reader').value }); poll(); }
 async function poll() {
   const st = await api(`/api/p/${P}/detect_status`);
-  show($('#busy'), st.running ? `Reading dish numbers… ${st.total ? st.done + ' of ' + st.total : ''}` : (st.message || ''));
+  show($('#busy'), st.running ? `Reading labels… ${st.total ? st.done + ' of ' + st.total : ''}` : (st.message || ''));
   $('#detect').disabled = st.running;
   if (st.running) return setTimeout(poll, 1500);
-  cards = (await api(`/api/p/${P}/dishcards`)).cards; draw();
+  await reload();
 }
 $$('#filters button[data-f]').forEach(b => b.onclick = () => { filt = b.dataset.f; $$('#filters button[data-f]').forEach(x => x.classList.toggle('on', x === b)); draw(); });
+$('#photoview').onclick = e => { perPhoto = !perPhoto; e.target.classList.toggle('on', perPhoto); draw(); };
 $('#detect').onclick = detect;
+document.addEventListener('keydown', e => {
+  if ($('#lb').style.display !== 'flex') return;
+  if (e.key === 'Escape') zvClose();
+  else if (e.key === 'ArrowLeft') zvStep(-1);
+  else if (e.key === 'ArrowRight') zvStep(1);
+  else if (e.key === '+' || e.key === '=') zvZoom(1.4);
+  else if (e.key === '-') zvZoom(1 / 1.4);
+  else if (e.key === '0') zvFit();
+  else if (e.key === 'r' || e.key === 'R') zvRot();
+});
+function setThumb(px) { document.documentElement.style.setProperty('--th', px + 'px'); try { localStorage.setItem('lt_thumb', px); } catch (e) {} }
+(() => { let px = 170; try { px = +localStorage.getItem('lt_thumb') || 170; } catch (e) {} $('#thsize').value = px; setThumb(px); })();
 load();
 </script>
 {% endblock %}

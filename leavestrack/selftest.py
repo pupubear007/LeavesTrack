@@ -88,6 +88,19 @@ def main():
         rows = list(csv.DictReader(open(Path(info['folder']) / 'per_leaf.csv')))
         assert all(float(r['audpc_pct_days']) > 0 for r in rows), 'AUDPC missing'
         print('AUDPC ok, e.g.', rows[0]['sample_id'], round(float(rows[0]['audpc_pct_days']), 1), '%-days')
+        # a lid-on photo with its label, then the lid-off photo without it: one sample, only the second is measured
+        pair = d / 'pair'; pair.mkdir()
+        src = sorted((d / 'exp' / 'photos').rglob('*.jpg'))[0]
+        im = cv2.imread(str(src)); cv2.imwrite(str(pair / 'IMG_0001.jpg'), im)
+        im2 = im.copy(); im2[700:1500, 2300:2900] = (105, 108, 110); cv2.imwrite(str(pair / 'IMG_0002.jpg'), im2)
+        pp = E.Project.create(d / 'pair_out', 'pair', [str(pair)], 24.0, '', '', dict(dish_mm=150.0, leaves_per_dish=3))
+        run = E.Runner(pp); run._run(False, None)
+        info, runs = pp.runs()
+        print('photo pair:', runs, {k: v['role'] for k, v in info.items()})
+        assert runs == [['IMG_0001', 'IMG_0002']] and info['IMG_0001']['role'] == 'label' and info['IMG_0002']['role'] == 'dish'
+        assert {r['image'] for r in pp.leaf_rows()} == {'IMG_0002.jpg'}, 'label photo should not be measured'
+        assert pp.view('IMG_0002')['dishes'][0]['dish'] == pp.view('IMG_0001')['dishes'][0]['dish'] != ''
+        print('label photo + open-dish photo pairing ok')
         pdf = labelcodes.make_pdf(samplemaps.read_uniform(w.out / 'samplemap' / 'samplemap.csv'), d / 'labels.pdf', 'test')
         assert pdf['labels'] == 2
         print('dish labels ok')

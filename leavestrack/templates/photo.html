@@ -26,6 +26,8 @@
       <h2 style="margin:14px 0 6px">Leaves <span class="hint">(edit a value to override it; Pos. = leaf position)</span></h2>
       <div style="overflow-x:auto"><table class="lv" id="leaves"></table></div>
       <label class="f">Note</label><textarea id="note" rows="2"></textarea>
+      <label class="f"><input type="checkbox" id="islabel"> This photo only shows the label (lid on) - not measured
+        <span class="hint" id="roleinfo"></span></label>
       <label class="f"><input type="checkbox" id="excluded"> Exclude this whole photo from the export</label>
       <label class="f"><input type="checkbox" id="reviewed"> Reviewed</label>
       <div class="row" style="margin-top:12px;flex-wrap:wrap"><button class="primary" onclick="saveForm()">Save</button>
@@ -97,6 +99,10 @@ async function load() {
   const nm = (D.measures || []).filter(m => m.kind !== 'scale').length;
   $('#mcount').textContent = nm ? `${nm} hand measurement(s)` : '';
   $('#note').value = v.note || ''; $('#excluded').checked = v.excluded; $('#reviewed').checked = v.reviewed;
+  $('#islabel').checked = v.role === 'label';
+  $('#roleinfo').textContent = v.role === 'label' ? '(set automatically: the next photo is the open dish)' :
+    (v.label_stem && v.label_stem !== STEM ? `(sample taken from the label photo ${v.label_stem})` : '');
+  $('#tags').innerHTML += v.role === 'label' ? ' <span class="tag">label photo - not measured</span>' : '';
   $('#dishes').innerHTML = (v.dishes || []).map(d => `<div class="dishrow">${v.dishes.length > 1 ? `<span class="hint">dish ${d.k + 1} of ${v.dishes.length}</span>` : ''}
       <input type="text" list="dl" data-k="${d.k}" value="${d.sample_id || d.dish || ''}" placeholder="${d.guess_sample || d.guess ? (d.guess_sample || d.guess) + '?' : 'sample ID'}" style="width:110px">
       ${d.source === 'marker' ? '<span class="tag ok">printed label</span>' : d.source === 'checked' ? '<span class="tag ok">checked</span>' : d.source === 'auto' ? `<span class="tag info">read ${Math.round(100 * (d.conf || 0))}%</span>` : d.guess ? '<span class="tag warn">guess - confirm</span>' : '<span class="tag bad">unknown</span>'}
@@ -151,7 +157,9 @@ function collect() {
 }
 async function saveForm(extra) {
   const c = collect();
+  const role = $('#islabel').checked ? 'label' : 'dish';
   await api(`/api/p/${P}/photo/${STEM}`, Object.assign({ note: $('#note').value, excluded: $('#excluded').checked,
+    role: role === D.view.role ? undefined : role,
     reviewed: $('#reviewed').checked, leaves: c.leaves, dishes: c.dishes }, extra || {}));
   show($('#fok'), 'Saved.'); setTimeout(() => show($('#fok'), ''), 1500); load();
 }

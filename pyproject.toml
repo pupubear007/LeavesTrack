@@ -1,6 +1,6 @@
 [project]
 name = "leavestrack"
-version = "0.1.1"
+version = "0.1.2"
 license = "LicenseRef-AllRightsReserved"
 license-files = ["LICENSE"]
 description = "Mac app that measures lesions on detached-leaf assay photos (Petri dishes) and their growth over time"

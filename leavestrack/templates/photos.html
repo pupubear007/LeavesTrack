@@ -26,6 +26,7 @@ const LCOLS = [['image','Photo'],['dish','Dish'],['sample_id','Sample'],['host',
 function statusTag(v) {
   if (v.status !== 'ok') return `<span class="tag bad" title="${v.error || ''}">${v.status}</span>`;
   let t = '';
+  if (v.role === 'label') return '<span class="tag" title="only shows the label; the next photo is measured">label photo</span>';
   if (v.excluded) t += '<span class="tag bad">excluded</span> ';
   if (!v.dish_ok) t += '<span class="tag warn">dish ?</span> ';
   else if (!v.dish_checked) t += '<span class="tag info">dish read</span> ';
