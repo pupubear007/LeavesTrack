@@ -5,7 +5,7 @@
   <div class="row"><button id="prev">← Previous</button><button id="next">Next →</button>
     <a class="btn" href="{{ url_for('photos', p_id=p_id) }}">All photos</a></div>
   <div class="row"><b id="title"></b> <span id="tags"></span></div>
-  <div class="hint">keys: <kbd>←</kbd> <kbd>→</kbd> photos · <kbd>R</kbd> reviewed · <kbd>M</kbd> measure / redraw</div>
+  <div class="hint">keys: <kbd>←</kbd> <kbd>→</kbd> photos · <kbd>R</kbd> reviewed · <kbd>M</kbd> measure · in the editor <kbd>T</kbd> points, <kbd>Z</kbd> undo</div>
 </div>
 <div class="ph2">
   <div>
@@ -59,6 +59,7 @@
         <button data-t="poly-" title="click corners around the area to CUT AWAY (shift+P)">Polygon −</button>
         <button data-t="brush+" title="paint to add (B)">Brush +</button>
         <button data-t="brush-" title="paint to erase (E)">Brush −</button>
+        <button data-t="points" title="edit the edge point by point (T): click a point, shift-click to add more, drag a box around several; drag selected points to move them; double-click the edge to add a point; Delete removes">✥ Points</button>
       </div>
       <label class="hint">size <input type="range" id="olsize" min="2" max="80" value="14" style="width:80px;vertical-align:middle"></label>
       <button onclick="olUndo()" title="undo the last stroke (Z)">Undo</button>
@@ -217,7 +218,7 @@ function mzMode(m) {
   if (m === 'outline' && !OL) olStart();
   mcv.style.cursor = m === 'move' ? 'grab' : 'crosshair';
   $('#mhelp').innerHTML = { move: '<b>Move:</b> drag to move the photo, pinch or ⌘ + scroll to zoom.',
-    outline: '<b>Outline:</b> pick the leaf and whether to redraw the <b>leaf</b> or its <b>lesion</b>. <b>Polygon +/−</b>: click corners around an area, double-click or Enter to add it / cut it away. <b>Brush +/−</b>: paint. Zoom in on faint or water-soaked edges. Then <b>Save outline</b>: the values are recalculated.',
+    outline: '<b>Outline:</b> pick the leaf and whether to redraw the <b>leaf</b> or its <b>lesion</b>. <b>Polygon +/−</b>: click corners around an area, double-click or Enter to add it / cut it away. <b>Brush +/−</b>: paint. <b>✥ Points</b>: click edge points (shift-click or drag a box to select several), drag them to move, arrow keys nudge, double-click the edge to add a point, Delete removes. Zoom in on faint or water-soaked edges. Then <b>Save outline</b>: the values are recalculated.',
     length: '<b>Length:</b> click points along a lesion or leaf (more points on curves). Double-click or Enter to finish.',
     angle: '<b>Angle:</b> click the end of the first arm, the vertex, then the end of the second arm.',
     scale: '<b>Set scale:</b> zoom in on a ruler, click two marks, type how far apart they are (cm) above.' }[m];
@@ -236,7 +237,7 @@ function olStart(n) {
 async function olLoad(n, kind, isNew) {
   const W = D.work[0], H = D.work[1];
   const c = document.createElement('canvas'); c.width = Math.round(W * MS); c.height = Math.round(H * MS);
-  OL = { n, kind, mask: c, tool: OL ? OL.tool : 'poly+', undo: [], dirty: false, newLeaf: isNew || null };
+  OL = { n, kind, mask: c, tool: OL ? OL.tool : 'poly+', undo: [], dirty: false, newLeaf: isNew || null, polys: null, sel: new Set(), box: null };
   $('#olk_leaf').classList.toggle('on', kind === 'leaf'); $('#olk_lesion').classList.toggle('on', kind === 'lesion');
   $$('#oltool button').forEach(b => b.classList.toggle('on', b.dataset.t === OL.tool));
   if (!isNew) {
@@ -246,6 +247,7 @@ async function olLoad(n, kind, isNew) {
     x.fill('evenodd');
     if (j.contours.length) olFocus(j.contours);
   }
+  if (OL.tool === 'points') await olToPoints();
   olInfo(); mzDraw();
 }
 function olColour() { return OL && OL.kind === 'leaf' ? 'rgb(60,230,120)' : 'rgb(255,50,50)'; }
@@ -265,7 +267,9 @@ function olInfo() {
   if (!OL) return;
   const l = (D.view.leaves || []).find(z => z.n == OL.n);
   const area = olArea();
+  const sh = OL.polys ? olShape() : null;
   $('#olinfo').innerHTML = `${OL.newLeaf ? '<b>New leaf</b>' : `<b>${l ? leafName(l) : ''}</b>`} · redrawing the <b>${OL.kind}</b>: ${area.toFixed(2)} cm² now` +
+    (sh ? `<br>edge: ${sh.n} points${OL.sel && OL.sel.size ? `, <b>${OL.sel.size} selected</b>` : ''} · area <b>${sh.area.toFixed(2)} cm²</b> · length <b>${sh.length.toFixed(2)} cm</b> · width <b>${sh.width.toFixed(2)} cm</b>` : '') +
     (l && !OL.newLeaf ? ` (saved: ${OL.kind === 'leaf' ? fmt(l.leaf_area_cm2, 2) : fmt(l.lesion_area_cm2, 2)} cm²)` : '') + (OL.dirty ? ' · <b>not saved</b>' : '');
 }
 function olArea() {
@@ -274,7 +278,8 @@ function olArea() {
   return n * 4 / (MS * MS) / (+D.view.px_per_cm) ** 2;
 }
 function olPush() { const c = document.createElement('canvas'); c.width = OL.mask.width; c.height = OL.mask.height; c.getContext('2d').drawImage(OL.mask, 0, 0); OL.undo.push(c); if (OL.undo.length > 12) OL.undo.shift(); }
-function olUndo() { if (!OL || !OL.undo.length) return; const c = OL.undo.pop(), x = OL.mask.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.drawImage(c, 0, 0); OL.dirty = true; olInfo(); mzDraw(); }
+function olUndo() { if (!OL || !OL.undo.length) return; const c = OL.undo.pop(), x = OL.mask.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.drawImage(c, 0, 0); OL.dirty = true;
+  if (OL.tool === 'points') olToPoints(); olInfo(); mzDraw(); }
 function olPoly(pts, add) {
   olPush();
   const x = OL.mask.getContext('2d'); x.save(); x.globalCompositeOperation = add ? 'source-over' : 'destination-out';
@@ -314,7 +319,66 @@ async function addLeaf() {
   const go = () => { olLoad(-1, 'leaf', { container: k, position: pos }); mzMode('outline'); };
   if (MZ.img.complete) go(); else MZ.img.addEventListener('load', go, { once: true });
 }
-$$('#oltool button').forEach(b => b.onclick = () => { if (!OL) return; OL.tool = b.dataset.t; MZ.cur = []; $$('#oltool button').forEach(x => x.classList.toggle('on', x === b)); mzDraw(); });
+$$('#oltool button').forEach(b => b.onclick = () => olTool(b.dataset.t));
+function olTool(t) {
+  if (!OL) return;
+  OL.tool = t; MZ.cur = []; OL.box = null;
+  $$('#oltool button').forEach(x => x.classList.toggle('on', x.dataset.t === t));
+  mcv.style.cursor = t === 'points' ? 'default' : 'crosshair';
+  if (t === 'points') olToPoints(); else { OL.polys = null; OL.sel = new Set(); }
+  mzDraw();
+}
+// ---- points: the edge as polygons whose points can be selected and moved
+async function olToPoints() {
+  const j = await api(`/api/p/${P}/photo/${STEM}/outline_from_mask`, { png: OL.mask.toDataURL('image/png') });
+  OL.polys = j.contours.map(c => c.map(p => [p[0], p[1]])); OL.sel = new Set();
+  olInfo(); mzDraw();
+}
+function olFromPoints() {        // polygons -> mask (filled even-odd, so holes stay holes)
+  const x = OL.mask.getContext('2d'); x.clearRect(0, 0, OL.mask.width, OL.mask.height);
+  x.fillStyle = olColour(); x.beginPath();
+  OL.polys.forEach(poly => { poly.forEach((p, i) => i ? x.lineTo(p[0] * MS, p[1] * MS) : x.moveTo(p[0] * MS, p[1] * MS)); x.closePath(); });
+  x.fill('evenodd'); OL.dirty = true;
+}
+const vkey = (i, j) => i + ':' + j;
+function olHitPoint(q) {           // nearest point within 8 screen px
+  let best = null, bd = 8 / MZ.s;
+  (OL.polys || []).forEach((poly, i) => poly.forEach((p, j) => { const d = dist(p, q); if (d < bd) { bd = d; best = [i, j]; } }));
+  return best;
+}
+function olHitEdge(q) {            // nearest edge within 8 screen px -> [poly, insert index, point]
+  let best = null, bd = 8 / MZ.s;
+  (OL.polys || []).forEach((poly, i) => poly.forEach((a, j) => {
+    const b = poly[(j + 1) % poly.length], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L2)), pr = [a[0] + t * dx, a[1] + t * dy];
+    const d = dist(pr, q); if (d < bd) { bd = d; best = [i, j + 1, pr]; }
+  }));
+  return best;
+}
+function olSelected() { return [...(OL.sel || [])].map(k => k.split(':').map(Number)); }
+function olMoveSel(dx, dy) { olSelected().forEach(([i, j]) => { const p = OL.polys[i][j]; p[0] += dx; p[1] += dy; }); }
+function olDeleteSel() {
+  if (!OL.sel || !OL.sel.size) return;
+  olPush();
+  const by = {}; olSelected().forEach(([i, j]) => (by[i] = by[i] || new Set()).add(j));
+  OL.polys = OL.polys.map((poly, i) => by[i] ? poly.filter((_, j) => !by[i].has(j)) : poly).filter(poly => poly.length >= 3);
+  OL.sel = new Set(); olFromPoints(); olInfo(); mzDraw();
+}
+function olShape() {               // live measures of the edited edge: area (even-odd), longest length and width
+  const P_ = OL.polys || []; let area;
+  // outer polygons add, holes (inside another polygon) subtract
+  const inside = (pt, poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j];
+    if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+  area = 0;
+  P_.forEach((poly, i) => { let a = 0; poly.forEach((p, j) => { const q = poly[(j + 1) % poly.length]; a += p[0] * q[1] - q[0] * p[1]; });
+    const depth = P_.filter((o, k) => k !== i && inside(poly[0], o)).length; area += (depth % 2 ? -1 : 1) * Math.abs(a) / 2; });
+  const pts = P_.flat(); let L = 0, ia = 0, ib = 0;
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) { const d = dist(pts[i], pts[j]); if (d > L) { L = d; ia = i; ib = j; } }
+  let W = 0;
+  if (L > 0) { const ux = (pts[ib][0] - pts[ia][0]) / L, uy = (pts[ib][1] - pts[ia][1]) / L, pr = pts.map(p => -uy * p[0] + ux * p[1]); W = Math.max(...pr) - Math.min(...pr); }
+  const ppc = +D.view.px_per_cm;
+  return { area: area / ppc / ppc, length: L / ppc, width: W / ppc, n: pts.length };
+}
 // ---- drawing
 function mzDraw() {
   if (!MZ || !MZ.img.complete) return;
@@ -336,6 +400,17 @@ function mzDraw() {
     const live = MZ.mode === 'outline' ? '' : MZ.mode === 'angle' ? (pts.length === 3 ? angle3(...pts).toFixed(1) + '°' : '')
       : MZ.mode === 'scale' ? plen(pts).toFixed(0) + ' px' : (plen(pts) / MZ.pxcm).toFixed(2) + ' cm';
     shape(pts, MZ.mode === 'outline' ? (OL.tool === 'poly-' ? '#ffd23f' : '#ffffff') : '#ff4fd8', live, MZ.mode === 'outline');
+  }
+  if (MZ.mode === 'outline' && OL && OL.tool === 'points' && OL.polys) {
+    OL.polys.forEach((poly, i) => {
+      c.strokeStyle = '#ffffff'; c.lineWidth = 1.5; c.beginPath();
+      poly.forEach((p, j) => { const [x, y] = scr(p); j ? c.lineTo(x, y) : c.moveTo(x, y); }); c.closePath(); c.stroke();
+      poly.forEach((p, j) => { const [x, y] = scr(p), on = OL.sel.has(vkey(i, j));
+        c.fillStyle = on ? '#ffd23f' : '#ffffff'; c.strokeStyle = '#000'; c.lineWidth = 1;
+        const r = on ? 4.5 : 3; c.fillRect(x - r, y - r, 2 * r, 2 * r); c.strokeRect(x - r, y - r, 2 * r, 2 * r); });
+    });
+    if (OL.box) { const [x0, y0] = scr(OL.box[0]), [x1, y1] = scr(OL.box[1]);
+      c.strokeStyle = '#ffd23f'; c.setLineDash([5, 4]); c.lineWidth = 1.5; c.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)); c.setLineDash([]); }
   }
   if (MZ.mode === 'outline' && OL && OL.tool.startsWith('brush') && MZ.hover) {
     const [x, y] = scr(MZ.hover); c.strokeStyle = OL.tool === 'brush-' ? '#ffd23f' : '#fff'; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, +$('#olsize').value, 0, 7); c.stroke();
@@ -390,13 +465,34 @@ function mzFinish() {
   let down = null, moved = false, painting = false, last = null;
   const imgxy = e => { const r = mcv.getBoundingClientRect(); return [(e.clientX - r.left) / MZ.s + MZ.ox, (e.clientY - r.top) / MZ.s + MZ.oy]; };
   const brush = () => MZ.mode === 'outline' && OL && OL.tool.startsWith('brush');
+  let pdrag = null;                 // points tool: {mode: 'move'|'box', start, last}
+  const pointsTool = () => MZ.mode === 'outline' && OL && OL.tool === 'points' && OL.polys;
   mcv.addEventListener('mousedown', e => {
     if (brush() && !e.altKey) { olPush(); painting = true; last = imgxy(e); olDab(last, last, OL.tool === 'brush+'); mzDraw(); return; }
+    if (pointsTool() && !e.altKey) {
+      const q = imgxy(e), hit = olHitPoint(q);
+      if (hit) {
+        const k = vkey(...hit);
+        if (e.shiftKey || e.metaKey) { OL.sel.has(k) ? OL.sel.delete(k) : OL.sel.add(k); }
+        else if (!OL.sel.has(k)) OL.sel = new Set([k]);
+        if (OL.sel.has(k)) { olPush(); pdrag = { mode: 'move', last: q, moved: false }; }
+      } else {
+        pdrag = { mode: 'box', start: q, add: e.shiftKey || e.metaKey };
+        OL.box = [q, q];
+      }
+      olInfo(); mzDraw(); return;
+    }
     down = [e.clientX, e.clientY, MZ.ox, MZ.oy]; moved = false;
   });
   window.addEventListener('mousemove', e => {
     if (!MZ || $('#mz').style.display !== 'flex') return;
     if (painting) { const p = imgxy(e); olDab(p, last, OL.tool === 'brush+'); last = p; MZ.hover = p; mzDraw(); return; }
+    if (pdrag) {
+      const q = imgxy(e);
+      if (pdrag.mode === 'move') { olMoveSel(q[0] - pdrag.last[0], q[1] - pdrag.last[1]); pdrag.last = q; pdrag.moved = true; olInfo(); }
+      else OL.box[1] = q;
+      mzDraw(); return;
+    }
     if (down) {
       const dx = e.clientX - down[0], dy = e.clientY - down[1];
       if (Math.hypot(dx, dy) > 4) moved = true;
@@ -407,6 +503,17 @@ function mzFinish() {
   });
   window.addEventListener('mouseup', e => {
     if (painting) { painting = false; olInfo(); return; }
+    if (pdrag) {
+      if (pdrag.mode === 'move') { if (pdrag.moved) olFromPoints(); else OL.undo.pop(); }
+      else {
+        const [a, b] = OL.box, x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+        if (!pdrag.add) OL.sel = new Set();
+        if ((x1 - x0) * MZ.s > 3 || (y1 - y0) * MZ.s > 3)
+          OL.polys.forEach((poly, i) => poly.forEach((p, j) => { if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) OL.sel.add(vkey(i, j)); }));
+        OL.box = null;
+      }
+      pdrag = null; olInfo(); mzDraw(); return;
+    }
     if (!down) return; const wasMove = moved; down = null; mcv.style.cursor = MZ.mode === 'move' ? 'grab' : 'crosshair';
     if (wasMove || e.target !== mcv || MZ.mode === 'move') return;
     if (MZ.mode === 'outline' && !(OL && OL.tool.startsWith('poly'))) return;
@@ -416,6 +523,10 @@ function mzFinish() {
   });
   mcv.addEventListener('dblclick', e => {
     if (MZ.mode === 'move') { const r = mcv.getBoundingClientRect(); return mzZoom(2, e.clientX - r.left, e.clientY - r.top); }
+    if (pointsTool()) {                 // add a point on the edge
+      const h = olHitEdge(imgxy(e)); if (!h) return;
+      olPush(); OL.polys[h[0]].splice(h[1], 0, h[2]); OL.sel = new Set([vkey(h[0], h[1])]); olFromPoints(); olInfo(); mzDraw(); return;
+    }
     if (MZ.mode !== 'length' && MZ.mode !== 'outline') return;
     if (MZ.cur.length >= 2 && dist(MZ.cur[MZ.cur.length - 1], MZ.cur[MZ.cur.length - 2]) * MZ.s < 6) MZ.cur.pop();
     mzFinish();
@@ -434,6 +545,15 @@ document.addEventListener('keydown', e => {
   if ($('#mz').style.display === 'flex') {
     if (['INPUT', 'SELECT'].includes(document.activeElement.tagName) && document.activeElement.type !== 'range') { if (e.key === 'Enter') document.activeElement.blur(); return; }
     const tool = t => { const b = $(`#oltool button[data-t="${t}"]`); if (b && MZ.mode === 'outline') b.click(); };
+    const pts = MZ.mode === 'outline' && OL && OL.tool === 'points' && OL.polys;
+    if (pts && OL.sel.size && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      e.preventDefault(); const st = (e.shiftKey ? 10 : 1) / Math.max(MZ.s, 0.25);
+      olPush(); olMoveSel(e.key === 'ArrowLeft' ? -st : e.key === 'ArrowRight' ? st : 0, e.key === 'ArrowUp' ? -st : e.key === 'ArrowDown' ? st : 0);
+      olFromPoints(); olInfo(); mzDraw(); return;
+    }
+    if (pts && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); olDeleteSel(); return; }
+    if (pts && e.key === 'Escape' && OL.sel.size) { OL.sel = new Set(); olInfo(); mzDraw(); return; }
+    if (pts && (e.key === 'a' || e.key === 'A') && (e.metaKey || e.ctrlKey)) { e.preventDefault(); OL.polys.forEach((poly, i) => poly.forEach((_, j) => OL.sel.add(vkey(i, j)))); olInfo(); mzDraw(); return; }
     if (e.key === 'Escape') { if (MZ.cur.length) { MZ.cur = []; mzDraw(); } else closeMeasure(); }
     else if (e.key === 'Enter') mzFinish();
     else if (e.key === 'Backspace') { e.preventDefault(); MZ.cur.pop(); mzDraw(); }
@@ -443,7 +563,7 @@ document.addEventListener('keydown', e => {
     else if ('aA'.includes(e.key)) mzMode('angle');
     else if ('sS'.includes(e.key)) mzMode('scale');
     else if (e.key === 'p') tool('poly+'); else if (e.key === 'P') tool('poly-');
-    else if ('bB'.includes(e.key)) tool('brush+'); else if ('eE'.includes(e.key)) tool('brush-');
+    else if ('bB'.includes(e.key)) tool('brush+'); else if ('eE'.includes(e.key)) tool('brush-'); else if ('tT'.includes(e.key)) tool('points');
     else if ('zZ'.includes(e.key) && MZ.mode === 'outline') olUndo();
     else if (e.key === '+' || e.key === '=') mzZoom(1.4);
     else if (e.key === '-') mzZoom(1 / 1.4);

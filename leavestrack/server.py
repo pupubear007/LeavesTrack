@@ -351,6 +351,34 @@ def api_outline(p_id, stem):
     return jsonify(contours=E.contours(project(p_id), stem, n, kind))
 
 
+@app.post('/api/p/<p_id>/photo/<stem>/outline_from_mask')
+def api_outline_from_mask(p_id, stem):
+    """Editable points of a drawn mask: {png (data URL, white/opaque = inside)} -> contours in working px, simplified
+    to about one point per 0.25 mm of edge so they can be selected and moved."""
+    p = project(p_id)
+    rec = p.record(stem)
+    if rec is None:
+        abort(404)
+    raw = base64.b64decode((request.json or {}).get('png', '').split(',', 1)[-1])
+    im = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED)
+    if im is None:
+        return jsonify(contours=[])
+    m = ((im[..., 3] if im.ndim == 3 and im.shape[2] == 4 else (im if im.ndim == 2 else im[..., 0])) > 127).astype(np.uint8)
+    W, H = rec['work_size']
+    if m.shape != (H, W):
+        m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
+    eps = max(1.0, float((request.json or {}).get('eps_cm', 0.025)) * float(rec['px_per_cm']))
+    cs, _ = cv2.findContours(m, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    out = []
+    for c in cs:
+        if cv2.contourArea(c) < 4 * eps * eps:
+            continue
+        a = cv2.approxPolyDP(c, eps, True).reshape(-1, 2)
+        if len(a) >= 3:
+            out.append(a.tolist())
+    return jsonify(contours=out)
+
+
 @app.post('/api/p/<p_id>/photo/<stem>')
 def api_photo_save(p_id, stem):
     p = project(p_id)

@@ -68,9 +68,14 @@ Other headers are recognised too (`Label`, `Plate`, `Cultivar`, `Rep`, `Inoculat
 4. Open a time point:
    - **Dish labels:** dishes without a printed label are read from the handwriting with Apple's reader. Confirm with
      Enter, or type the sample ID.
-   - **Photos & review:** see the outlines on each photo, override a value, exclude a leaf or photo, **Redraw
-     outline** (polygon or brush, for a leaf or its lesion), **Measure by hand** (length, angle, set scale). Use
-     **Undo last save** or **Reset to automatic** to go back.
+   - **Photos & review:** see the outlines on each photo, override a value, exclude a leaf or photo, **Measure by
+     hand** (length, angle, set scale). Use **Undo last save** or **Reset to automatic** to go back.
+   - **Redraw outline**, for a leaf or its lesion:
+     - Polygon + / − and Brush + / − for larger changes.
+     - **✥ Points** to edit the edge itself. Click a point, shift-click or drag a box to select several, then drag
+       them to move them all; arrow keys nudge.
+     - Double-click the edge to add a point; Delete removes the selected points.
+     - Area, length and width update live while you move points.
 5. **Export combined summary**: `analysis/summary/leavestrack_summary.xlsx` has these sheets:
    - leaves × time points
    - per-leaf growth and AUDPC
