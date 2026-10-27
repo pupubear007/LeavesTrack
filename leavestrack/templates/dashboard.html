@@ -1,0 +1,113 @@
+{% extends 'base.html' %}
+{% set active = 'dash' %}
+{% block body %}
+<h1>{{ p.cfg.get('name') }}</h1>
+<p class="sub">{{ p.path }}{% if p.cfg.get('hours') is not none %} · {{ p.label }}{% endif %}</p>
+
+<div class="card">
+  <h2>1 · Measure</h2>
+  <div class="stats" id="stats"></div>
+  <div class="bar"><div id="bar"></div></div>
+  <div class="msg" id="msg">…</div>
+  <div style="margin-top:12px" class="row">
+    <button class="primary" id="go" onclick="run(false)">Measure new photos</button>
+    <button id="stop" onclick="stopRun()" disabled>Stop</button>
+    <button onclick="$('#redo').style.display='flex'">Re-measure all…</button>
+  </div>
+  <div class="okmsg" id="undo"></div>
+  <div class="hint">A few seconds per photo. You can keep working in the other tabs while it runs; stopping and starting again continues where it left off.</div>
+</div>
+
+<div class="grid2">
+<div class="card">
+  <h2>2 · Dish labels and review</h2>
+  <p class="hint" style="font-size:13.5px">Dish numbers read from a printed label are certain. Confirm the others on
+    <a href="{{ url_for('labels', p_id=p_id) }}">Dish labels</a>. Then check flagged photos on
+    <a href="{{ url_for('photos', p_id=p_id) }}">Photos &amp; review</a>: fix a leaf position, redraw a leaf or lesion outline, or override a value.</p>
+</div>
+<div class="card">
+  <h2>3 · Export</h2>
+  <p class="hint" style="font-size:13.5px">Writes <code>leaves.csv</code> for this time point (corrections applied).
+    {% if p.cfg.get('workspace') %}Growth and AUDPC across time points: <a href="{{ url_for('ws_page', w_id=wid(p.cfg.get('workspace'))) }}">Export combined summary</a>.{% endif %}</p>
+  <div class="row"><button class="primary" onclick="exportNow()">Export this time point</button>
+  <button onclick="api('/api/p/{{ p_id }}/reveal', {path: '{{ p.path }}'})">Show in Finder</button></div>
+  <div class="okmsg" id="exok"></div><div class="err" id="exerr"></div>
+</div>
+</div>
+
+<div class="card">
+  <h2>Settings</h2>
+  {% if p.cfg.get('workspace') %}
+  <p class="hint">Measuring settings are shared by all time points: change them on the <a href="{{ url_for('ws_page', w_id=wid(p.cfg.get('workspace'))) }}">experiment page</a>.</p>
+  {% endif %}
+  <div class="grid2">
+    <div>
+      <label class="f">Days after inoculation <span class="hint">(nominal; the exact time comes from each photo)</span></label><input type="number" step="any" id="hours" value="{{ p.cfg.get('hours') / 24 if p.cfg.get('hours') is not none else '' }}">
+      <label class="f">Dish diameter (mm)</label><input type="number" step="0.1" id="dish_mm" value="{{ p.settings.dish_mm }}" {{ 'disabled' if p.cfg.get('workspace') }}>
+    </div>
+    <div>
+      <label class="f">Leaf positions in a dish</label>
+      <select id="leaf_order" {{ 'disabled' if p.cfg.get('workspace') }}>{% for k, v in orders.items() %}<option value="{{ k }}" {{ 'selected' if k == p.settings.leaf_order }}>{{ v }}</option>{% endfor %}</select>
+      <label class="f">Lesion sensitivity</label><input type="number" step="0.05" id="sensitivity" value="{{ p.settings.sensitivity }}" {{ 'disabled' if p.cfg.get('workspace') }}>
+    </div>
+  </div>
+  <div class="hint">Photo folder: {{ p.cfg.get('photo_folders')|join(', ') }} · sample map: {{ p.cfg.get('samplemap') or 'none' }}</div>
+  <div style="margin-top:10px"><button onclick="saveSettings()">Save settings</button> <span class="hint">Setting changes need “Re-measure all”.</span></div>
+  <div class="okmsg" id="setok"></div>
+</div>
+
+<script>
+const P = '{{ p_id }}', IN_WS = {{ 'true' if p.cfg.get('workspace') else 'false' }};
+async function refresh() {
+  const j = await api(`/api/p/${P}/status`);
+  const c = j.counts, r = j.run;
+  const s = [['photos','photos'],['measured','measured'],['failed','failed'],['flagged','to look at'],['leaves','leaves'],
+             ['dish_ok','dish number known'],['unmatched','leaves not in sample map'],['reviewed','reviewed'],['edited','leaves edited']];
+  $('#stats').innerHTML = s.map(([k, t]) => `<div class="stat"><b>${c[k]}</b><span>${t}</span></div>`).join('');
+  const pct = r.running ? (r.total ? 100 * r.done / r.total : 0) : (c.photos ? 100 * c.measured / c.photos : 0);
+  $('#bar').style.width = pct + '%';
+  $('#msg').textContent = r.running ? `${r.message}${r.current ? ' — ' + r.current : ''}` : (r.message || (c.measured < c.photos ? `${c.photos - c.measured} photo(s) not measured yet` : 'All photos measured.'));
+  $('#go').disabled = r.running; $('#stop').disabled = !r.running;
+  setTimeout(refresh, r.running ? 1500 : 5000);
+}
+async function run(redo) { await api(`/api/p/${P}/run`, { redo }); setTimeout(refresh, 400); }
+async function redoAll() {
+  const discard = document.querySelector('input[name=disc]:checked').value;
+  $('#redo').style.display = 'none';
+  const j = await api(`/api/p/${P}/run`, { redo: true, discard });
+  if (j.discarded) { $('#undo').innerHTML = `Corrections discarded for ${j.discarded} photo(s). <a href="#" onclick="undoDiscard();return false">Undo - put them back</a>`; $('#undo').style.display = 'block'; }
+  setTimeout(refresh, 400);
+}
+async function undoDiscard() { const j = await api(`/api/p/${P}/undo_discard`, {}); $('#undo').textContent = j.ok ? 'Your corrections are back.' : 'Nothing to undo.'; }
+async function stopRun() { await api(`/api/p/${P}/stop`, {}); }
+async function exportNow() {
+  show($('#exerr'), ''); show($('#exok'), 'Exporting…');
+  try { const j = await api(`/api/p/${P}/export`, {});
+    $('#exok').innerHTML = `Saved <b>${j.path}</b> &nbsp;<a href="#" onclick="api('/api/p/${P}/reveal',{path:'${j.folder}'});return false">Show in Finder</a>`;
+  } catch (e) { show($('#exok'), ''); show($('#exerr'), e.message); }
+}
+async function saveSettings() {
+  const d = { hours: $('#hours').value === '' ? '' : 24 * +$('#hours').value };
+  if (!IN_WS) Object.assign(d, { dish_mm: +$('#dish_mm').value, leaf_order: $('#leaf_order').value, sensitivity: +$('#sensitivity').value });
+  await api(`/api/p/${P}/settings`, d);
+  show($('#setok'), 'Saved.'); setTimeout(() => show($('#setok'), ''), 2000);
+}
+refresh();
+</script>
+<div class="lightbox" id="redo" style="cursor:default" onclick="if(event.target===this)this.style.display='none'">
+  <div class="card" style="max-width:540px;cursor:default">
+    <h2>Re-measure every photo</h2>
+    <p class="hint" style="font-size:13.5px">What should happen to the changes you made by hand?</p>
+    <label class="opt"><input type="radio" name="disc" value="" checked> <b>Keep all my corrections</b><br>
+      <span class="hint">Dish numbers, leaf positions, redrawn outlines, changed values, excluded leaves and notes stay.</span></label>
+    <label class="opt"><input type="radio" name="disc" value="values"> <b>Discard measurement corrections, keep dish numbers and leaf positions</b><br>
+      <span class="hint">Redrawn outlines, changed values, excluded photos / leaves and notes are thrown away.</span></label>
+    <label class="opt"><input type="radio" name="disc" value="all"> <b>Discard everything I changed</b><br>
+      <span class="hint">Start over as if nothing had been checked.</span></label>
+    <p class="hint">A copy of the discarded corrections is kept, so you can undo this. Redrawn outlines are tied to the
+      automatic leaf numbers; if a re-measure finds different leaves, check those photos again.</p>
+    <div class="row" style="justify-content:flex-end"><button onclick="$('#redo').style.display='none'">Cancel</button>
+      <button class="primary" onclick="redoAll()">Re-measure</button></div>
+  </div>
+</div>
+{% endblock %}

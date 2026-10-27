@@ -1,0 +1,72 @@
+{% extends 'base.html' %}
+{% set active = 'photos' %}
+{% block body %}
+<h1>Photos &amp; review</h1>
+<p class="sub">Click a row to open the photo with its outlines. <b>Leaves</b> shows every leaf of this time point, with your corrections.</p>
+<div class="filters" id="filters">
+  <button data-f="all" class="on">All</button>
+  <button data-f="look">To look at</button>
+  <button data-f="failed">Failed / not measured</button>
+  <button data-f="nodish">Dish number unknown</button>
+  <button data-f="unmatched">Leaves not in sample map</button>
+  <button data-f="todo">Not reviewed</button>
+  <button data-f="excluded">Excluded</button>
+  <button data-v="leaves" id="leafview" title="one row per leaf">Leaves</button>
+  <input type="text" id="q" placeholder="search photo / sample / isolate" style="max-width:240px;margin-left:auto">
+</div>
+<div class="tablewrap"><table class="t" id="tbl"></table></div>
+<div class="empty" id="empty" style="display:none">Nothing here.</div>
+<script>
+const P = '{{ p_id }}';
+let rows = [], leaves = null, filt = 'all', sortKey = 'image', sortDir = 1, leafMode = false;
+const PCOLS = [['image','Photo'],['dishes','Dish'],['samples','Sample'],['mean_pct','% lesion',1],['status','Status']];
+const LCOLS = [['image','Photo'],['dish','Dish'],['sample_id','Sample'],['host','Host'],['isolate','Isolate'],['dpi','dpi',1],['leaf_area_cm2','Leaf cm²',2],
+  ['lesion_area_cm2','Lesion cm²',2],['pct_diseased','% lesion',1],['pct_chlorotic','% chlorotic',1],['lesion_length_cm','Length cm',2],['lesion_width_cm','Width cm',2],
+  ['lesion_radius_mm','Radius mm',1],['flags','Notes']];
+function statusTag(v) {
+  if (v.status !== 'ok') return `<span class="tag bad" title="${v.error || ''}">${v.status}</span>`;
+  let t = '';
+  if (v.excluded) t += '<span class="tag bad">excluded</span> ';
+  if (!v.dish_ok) t += '<span class="tag warn">dish ?</span> ';
+  else if (!v.dish_checked) t += '<span class="tag info">dish read</span> ';
+  if (v.flags) t += `<span class="tag warn" title="${v.flags}">check photo</span> `;
+  if (v.leaf_flags) t += `<span class="tag warn">${v.leaf_flags} leaf note(s)</span> `;
+  if (v.unmatched) t += `<span class="tag warn">${v.unmatched} not in map</span> `;
+  if (v.edited) t += `<span class="tag info">${v.edited} edited</span> `;
+  if (v.reviewed) t += '<span class="tag ok">reviewed</span>';
+  return t || '<span class="tag ok">ok</span>';
+}
+function keep(v) {
+  const q = $('#q').value.toLowerCase();
+  if (q && ![v.image, v.dishes, v.dish, v.genotype, v.sample_id, v.samples, v.isolate, v.host].join(' ').toLowerCase().includes(q)) return false;
+  if (leafMode) return true;
+  return filt === 'all' || (filt === 'look' && v.status === 'ok' && (v.flags || v.leaf_flags)) || (filt === 'failed' && v.status !== 'ok') ||
+    (filt === 'nodish' && v.status === 'ok' && !v.dish_ok) || (filt === 'unmatched' && v.unmatched) ||
+    (filt === 'todo' && !v.reviewed) || (filt === 'excluded' && v.excluded);
+}
+function draw() {
+  const src = leafMode ? (leaves || []) : rows, COLS = leafMode ? LCOLS : PCOLS;
+  const r = src.filter(keep).sort((a, b) => {
+    const x = a[sortKey], y = b[sortKey], nx = parseFloat(x), ny = parseFloat(y);
+    return (isNaN(nx) || isNaN(ny) ? String(x ?? '').localeCompare(String(y ?? '')) : nx - ny) * sortDir; });
+  $('#tbl').innerHTML = '<tr>' + COLS.map(c => `<th data-k="${c[0]}">${c[1]}${sortKey === c[0] ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '</tr>' +
+    r.map(v => `<tr data-s="${v.stem || v.image.replace(/\.[^.]+$/, '')}">` + COLS.map(c => c[0] === 'status' ? `<td>${statusTag(v)}</td>` :
+      `<td class="${c[2] !== undefined ? 'num' : ''}" style="${(v.values_overridden || '').split(';').includes(c[0]) ? 'color:var(--warn);font-weight:600' : ''}">${c[2] !== undefined ? fmt(v[c[0]], c[2]) : (v[c[0]] ?? '')}</td>`).join('') + '</tr>').join('');
+  $('#empty').style.display = r.length ? 'none' : 'block';
+  $$('#tbl tr[data-s]').forEach(tr => tr.onclick = () => {
+    const v = rows.find(x => x.stem === tr.dataset.s);
+    if (v && v.status === 'not measured') return alert('Not measured yet - start measuring on the first tab.');
+    sessionStorage.setItem('lt_list', JSON.stringify([...new Set(r.map(x => x.stem || x.image.replace(/\.[^.]+$/, '')))]));
+    location.href = `/p/${P}/photo/${tr.dataset.s}`; });
+  $$('#tbl th').forEach(th => th.onclick = () => { sortDir = sortKey === th.dataset.k ? -sortDir : 1; sortKey = th.dataset.k; draw(); });
+}
+$$('#filters button[data-f]').forEach(b => b.onclick = () => { leafMode = false; $('#leafview').classList.remove('on'); filt = b.dataset.f; $$('#filters button[data-f]').forEach(x => x.classList.toggle('on', x === b)); draw(); });
+$('#leafview').onclick = async () => {
+  leafMode = !leafMode; $('#leafview').classList.toggle('on', leafMode); $$('#filters button[data-f]').forEach(x => x.classList.toggle('on', !leafMode && x.dataset.f === filt));
+  if (leafMode && !leaves) { $('#tbl').innerHTML = '<tr><td class="hint">Loading leaves…</td></tr>'; leaves = (await api(`/api/p/${P}/leaves`)).rows; }
+  draw();
+};
+$('#q').oninput = draw;
+api(`/api/p/${P}/table`).then(j => { rows = j.rows; draw(); });
+</script>
+{% endblock %}

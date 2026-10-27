@@ -1,0 +1,20 @@
+LeavesTrack - install in 3 steps
+
+1. Drag the LeavesTrack icon onto the Applications folder in this window.
+
+2. Open your Applications folder and double-click LeavesTrack.
+   The first time, macOS says it cannot check the app for malicious software
+   (the app is lab software and is not registered with Apple). To allow it:
+     - click Done (or OK),
+     - open System Settings > Privacy & Security,
+     - scroll down to "LeavesTrack was blocked" and click Open Anyway, then Open.
+   You only need to do this once.
+
+3. LeavesTrack opens in its own window. Choose your experiment folder (for example
+   20250522_Gm) and follow the steps on screen. Close the window to quit.
+
+Nothing in your experiment folder is changed: results are saved in its "analysis" folder.
+If something goes wrong, the log is in your home folder: .leavestrack/log/app.log
+(in Finder press Cmd+Shift+. to show hidden folders).
+
+All rights reserved, pending University of Minnesota review. Please do not pass the app on.

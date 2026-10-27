@@ -1,0 +1,147 @@
+{% extends 'base.html' %}
+{% block body %}
+<h1>Detached-leaf lesion auto-measure</h1>
+<p class="sub">Measures leaf area, lesion area, percent diseased, chlorosis, lesion length, width and radius from photos of
+Petri dishes, then lesion growth and AUDPC per leaf and per isolate / genotype across time points. You can close the app and come back later.</p>
+
+<div class="card">
+  <h2>Start from an experiment folder <span class="tag ok">recommended</span></h2>
+  <p class="hint" style="font-size:13.5px">Choose a folder laid out like this. Each photo folder is one time point.
+    Nothing in it is changed: everything the app makes goes into a new <code>analysis/</code> folder inside it.</p>
+  <pre class="tree">20270310_Gm_DLA01/                    inoculation date _ host _ experiment
+  samplemap/<i>your lab sheet</i>.xlsx          one row per dish: sample ID (MNSS6-8, NC-3), host, isolate …
+  photos/0dpi/  1dpi/  2dpi/ …            one folder per time point (0dpi, 48h, 20270312_2dpi … all fine)
+
+  analysis/   ← made by the app: uniform sample map + picture, dish labels, results, summary</pre>
+  <p class="hint">Time points can also be folders straight inside the experiment folder (as in 2025). The exact time of
+    each photo comes from the photo itself; a folder like <code>4n5dpi</code> is fine too.</p>
+  <div class="row"><input type="text" id="wsroot" placeholder="/Users/you/DLA_2027_exp1"><button onclick="pick('wsroot','folder','Choose the experiment folder')">Choose…</button>
+    <button class="primary" onclick="scanWs()">Look inside</button></div>
+  <div class="err" id="wserr"></div>
+  <div id="wsscan" style="display:none;margin-top:14px">
+    <div class="tablewrap"><table class="t" id="wstbl"></table></div>
+    <div id="smcell" style="margin-top:10px"></div>
+    <div class="grid2" style="margin-top:6px">
+      <div><label class="f">Dish diameter (mm) <span class="hint">at the outer rim; the scale</span></label>
+        <input type="number" id="dish_mm" value="90" step="0.1"></div>
+      <div><label class="f">Inoculated on <span class="hint">(if the sample sheet has no time)</span></label>
+        <input type="text" id="inoculated" placeholder="YYYY-MM-DD HH:MM"></div>
+      <div><label class="f">Leaves per dish</label><input type="number" id="leaves_per_dish" value="1" min="0" step="1">
+        <div class="hint">0 = any number</div></div>
+      <div><label class="f">Leaf positions in a dish <span class="hint">(several leaves only)</span></label>
+        <select id="leaf_order">{% for k, v in orders.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></div>
+    </div>
+    <div style="margin-top:12px"><button class="primary" onclick="createWs()">Set up this experiment</button>
+      <span class="hint">Nothing is measured yet; you start that on the next page. Settings can be changed there.</span></div>
+  </div>
+  {% if recent_ws %}<div style="margin-top:14px"><span class="hint">Recent experiments:</span>
+    {% for r in recent_ws %}<a href="{{ url_for('ws_page', w_id=wid(r)) }}" style="margin-left:10px"><b>{{ r.split('/')[-1] }}</b></a>{% endfor %}</div>{% endif %}
+</div>
+
+<div class="card">
+  <h2>Before an experiment: sample map and dish labels</h2>
+  <p class="hint" style="font-size:13.5px">Fill in the standard sample map (one row per dish: dish number, sample ID, host,
+    genotype, isolate, mock or inoculated, rep, inoculation time) or use your own sheet, then print one label per dish. Each label
+    shows the sample ID large and a square marker the app reads in the photo, so the sample is known for certain and nothing needs typing.</p>
+  <div class="row"><input type="text" id="tplf" placeholder="folder for the blank template"><button onclick="pick('tplf','folder','Where should the template go?')">Choose…</button>
+    <button onclick="makeTpl()">Make blank template</button></div>
+  <div class="row" style="margin-top:8px"><input type="text" id="lbsrc" placeholder="sample sheet (.xlsx or .csv)"><button onclick="pick('lbsrc','file','Choose the sample sheet')">Choose…</button>
+    <button class="primary" onclick="makeLabels()">Make dish-label PDF</button></div>
+  <div class="okmsg" id="lbok"></div><div class="err" id="lberr"></div>
+</div>
+
+<details class="card" style="padding-top:14px"><summary><b>Or: one photo folder as a single project</b> <span class="hint">(no time course)</span></summary>
+<div class="grid2" style="margin-top:12px">
+<div>
+  <label class="f">Project name</label><input type="text" id="name" placeholder="e.g. DLA pilot 48h">
+  <label class="f">Photo folder</label>
+  <div class="row"><input type="text" id="folder" placeholder="/Users/you/DLA/48h"><button onclick="pick('folder','folder','Choose a photo folder')">Choose…</button></div>
+  <label class="f">Results folder</label>
+  <div class="row"><input type="text" id="out" placeholder="/Users/you/DLA/results_48h"><button onclick="pick('out','folder','Choose where to save results')">Choose…</button></div>
+  <label class="f">Days after inoculation <span class="hint">(optional)</span></label><input type="number" id="hours" step="any">
+  <label class="f">Sample sheet <span class="hint">(optional)</span></label>
+  <div class="row"><input type="text" id="samplemap" placeholder="sample sheet .xlsx / .csv"><button onclick="pick('samplemap','file')">Choose…</button></div>
+  <label class="f">Dish diameter (mm)</label><input type="number" id="dish_mm1" value="90" step="0.1">
+  <div style="margin-top:16px"><button class="primary" onclick="create()">Create project</button></div>
+  <div class="err" id="err"></div>
+</div>
+<div>
+  <div class="card">
+    <h2>Recent projects</h2>
+    {% if recent %}{% for r in recent %}
+      <div style="padding:8px 0;border-bottom:1px solid var(--line)"><a href="{{ url_for('dashboard', p_id=pid(r.path)) }}"><b>{{ r.name }}</b></a>
+        <div class="hint">{{ r.path }}</div></div>
+    {% endfor %}{% else %}<div class="hint">None yet.</div>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Open an existing experiment or project</h2>
+    <div class="row"><input type="text" id="openpath" placeholder="experiment folder, or a results folder with project.json"><button onclick="pick('openpath','folder','Choose a folder')">Choose…</button></div>
+    <div style="margin-top:10px"><button onclick="openP()">Open</button></div>
+    <div class="err" id="err2"></div>
+  </div>
+</div>
+</div>
+</details>
+
+<div class="card">
+  <h2>Photo checklist</h2>
+  <div class="hint" style="font-size:13.5px">
+    • Phone on a stand straight above the dish, same height every time, portrait; lid <b>off</b> (no glare, no condensation)<br>
+    • Whole dish edge in the photo: it is the scale (90 mm dishes). Dish on a <b>matte</b> dark card, not the shiny steel bench<br>
+    • Moist white filter paper (or blue germination blotter for more contrast); leaf flat, not under the dish wall<br>
+    • Printed label beside the dish, flat and uncovered; diffuse light from two sides, no flash<br>
+    • One photo per dish per time point; nothing else in the time-point folders
+  </div>
+</div>
+<script>
+let SCAN = null;
+function busyBtn(btn, text) { if (!btn) return () => {}; const t = btn.textContent; btn.disabled = true; btn.textContent = text; return () => { btn.disabled = false; btn.textContent = t; }; }
+async function scanWs() {
+  show($('#wserr'), '');
+  const done = busyBtn(document.querySelector('button[onclick="scanWs()"]'), 'Looking inside… (counting photos, reading the sample sheet)');
+  try { const j = await api('/api/workspace/scan', { root: $('#wsroot').value }); SCAN = j;
+    $('#wstbl').innerHTML = '<tr><th></th><th>Photo folder</th><th>Photos</th><th>Days after inoculation <span class="hint">(from the name; empty = photo times)</span></th><th>Output</th></tr>' +
+      j.timepoints.map((t, i) => `<tr><td><input type="checkbox" checked data-i="${i}" class="use"></td><td><b>${t.name}</b></td><td class="num">${t.n_photos}</td>
+        <td><input type="number" step="any" class="hrs" data-i="${i}" value="${t.hours === null || t.hours === undefined ? '' : t.hours / 24}" style="max-width:110px" placeholder="from photos"></td>
+        <td class="hint">analysis/results/${t.out.split('/').pop()} ${t.exists ? '<span class="tag info">exists - kept</span>' : ''}</td></tr>`).join('');
+    const m = j.samplemap;
+    $('#smcell').innerHTML = '<b>Sample map:</b> ' + (m.status === 'ok' ? `${m.leaves} leaves in ${m.dishes} dishes <span class="hint">${m.source_name ? m.source_name + ' · ' : ''}${m.how}</span>` +
+        (m.warnings.length ? `<br>${m.warnings.map(x => `<span class="tag warn" style="white-space:normal">${x}</span>`).join(' ')}` : '')
+      : `<span class="tag bad">${m.status === 'missing' ? 'no sample sheet' : 'cannot read'}</span> <span class="hint">${m.warnings.join('; ')} - you can add it later.</span>`);
+    if (j.inoculated && !$('#inoculated').value) $('#inoculated').value = j.inoculated;
+    $('#wsscan').style.display = 'block';
+  } catch (e) { show($('#wserr'), e.message); $('#wsscan').style.display = 'none'; }
+  done();
+}
+async function createWs() {
+  const tps = SCAN.timepoints.map((t, i) => { const d = $(`.hrs[data-i="${i}"]`).value;
+    return Object.assign({}, t, { use: $(`.use[data-i="${i}"]`).checked, hours: d === '' ? null : 24 * +d }); });
+  const done = busyBtn(document.querySelector('button[onclick="createWs()"]'), 'Setting up…');
+  try { const j = await api('/api/workspace/create', { root: SCAN.root, timepoints: tps,
+      settings: { dish_mm: +$('#dish_mm').value || 90, leaf_order: $('#leaf_order').value, inoculated: $('#inoculated').value.trim(),
+                  leaves_per_dish: +$('#leaves_per_dish').value } }); location.href = j.url; }
+  catch (e) { show($('#wserr'), e.message); done(); }
+}
+async function makeTpl() {
+  show($('#lberr'), ''); try { const j = await api('/api/template', { folder: $('#tplf').value }); show($('#lbok'), 'Template saved: ' + j.path); api('/api/p/x/reveal', { path: j.path }); }
+  catch (e) { show($('#lberr'), e.message); }
+}
+async function makeLabels() {
+  show($('#lberr'), ''); show($('#lbok'), '');
+  try { const j = await api('/api/labels_pdf', { source: $('#lbsrc').value });
+    $('#lbok').innerHTML = `${j.labels} dish labels on ${j.pages} page(s): <b>${j.path}</b> - print at 100 % (actual size).` +
+      (j.warnings.length ? '<br>Check: ' + j.warnings.join('; ') : '') + ` <a href="#" onclick="api('/api/p/x/reveal',{path:'${j.path}'});return false">Open</a>`;
+    $('#lbok').style.display = 'block';
+  } catch (e) { show($('#lberr'), e.message); }
+}
+async function create() {
+  try { const j = await api('/api/project/new', { name: $('#name').value, folder: $('#folder').value, out: $('#out').value,
+      hours: $('#hours').value === '' ? '' : 24 * +$('#hours').value, samplemap: $('#samplemap').value, dish_mm: +$('#dish_mm1').value || 90 }); location.href = j.url; }
+  catch (e) { show($('#err'), e.message); }
+}
+async function openP() {
+  try { const j = await api('/api/project/open', { path: $('#openpath').value }); location.href = j.url; }
+  catch (e) { show($('#err2'), e.message); }
+}
+</script>
+{% endblock %}

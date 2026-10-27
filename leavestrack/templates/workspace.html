@@ -1,0 +1,141 @@
+{% extends 'base.html' %}
+{% block body %}
+<h1>{{ w.root.name }}</h1>
+<p class="sub">{{ w.root }} · everything the app makes is in <code>analysis/</code> inside this folder</p>
+
+<div class="card">
+  <h2>1 · Measure every time point</h2>
+  <div class="row">
+    <button class="primary" id="go" onclick="runAll(false)">Measure all new photos</button>
+    <button id="stop" onclick="stopAll()">Stop</button>
+    <span class="hint" id="eta"></span>
+  </div>
+  <div class="hint">Time points are measured one after another (a few seconds per photo, on several processor cores). Stopping
+    and starting again continues where it left off. To re-measure with new settings, open a time point.</div>
+  <div id="wsload" style="margin-top:14px"><div class="hint" id="wsloadmsg">Opening the experiment…</div><div class="bar"><div id="wsloadbar" style="width:0%"></div></div></div>
+  <div class="tablewrap" style="margin-top:14px"><table class="t" id="tbl"></table></div>
+</div>
+
+<div class="grid2">
+<div class="card">
+  <h2>Sample map <span class="hint">(check once)</span></h2>
+  <p class="hint" style="font-size:13.5px">Your sample sheet was converted to the standard sample map in
+    <code>analysis/samplemap</code> (one row per dish). To correct it: <b>Open</b> it, fix and save it as CSV, then press
+    <b>Update</b>.</p>
+  <div id="sm"></div>
+</div>
+<div class="card">
+  <h2>Settings <span class="hint">(all time points)</span></h2>
+  <label class="f">Dish diameter (mm) <span class="hint">outer rim of the dish base = the scale</span></label>
+  <input type="number" id="dish_mm" step="0.1" value="{{ w.settings.dish_mm }}">
+  <div class="hint">Calibrate once: photograph a dish with a ruler on it, use <b>Measure by hand → Set scale</b> on the ruler,
+    then the dish edge to read its diameter.</div>
+  <div class="grid2">
+    <div><label class="f">Inoculated on <span class="hint">(used when the sample map has no time)</span></label>
+      <input type="text" id="inoculated" value="{{ w.settings.inoculated }}" placeholder="YYYY-MM-DD HH:MM"></div>
+    <div><label class="f">Leaves per dish <span class="hint">(0 = any)</span></label>
+      <input type="number" id="leaves_per_dish" min="0" step="1" value="{{ w.settings.leaves_per_dish }}"></div>
+  </div>
+  <label class="f">Leaf positions in a dish <span class="hint">(several leaves only; as seen with the label's text upright)</span></label>
+  <select id="leaf_order">{% for k, v in orders.items() %}<option value="{{ k }}" {{ 'selected' if k == w.settings.leaf_order }}>{{ v }}</option>{% endfor %}</select>
+  <div class="grid2">
+    <div><label class="f">Plug diameter (mm)</label><input type="number" id="plug_mm" step="0.1" value="{{ w.settings.plug_mm }}"></div>
+    <div><label class="f">Lesion sensitivity</label><input type="number" id="sensitivity" step="0.05" min="0.5" max="2" value="{{ w.settings.sensitivity }}">
+      <div class="hint">1 = default; higher finds fainter water-soaked edges</div></div>
+  </div>
+  <label class="f">Scale from</label>
+  <select id="scale"><option value="dish" {{ 'selected' if w.settings.scale=='dish' }}>Dish edge</option>
+    <option value="marker" {{ 'selected' if w.settings.scale=='marker' }}>Printed label marker (1.0 in)</option>
+    <option value="auto" {{ 'selected' if w.settings.scale=='auto' }}>Dish edge, else label marker</option></select>
+  <label class="f"><input type="checkbox" id="plug_under_lesion" {{ 'checked' if w.settings.plug_under_lesion }}> Count the area under the plug as lesion once the lesion surrounds it</label>
+  <label class="f"><input type="checkbox" id="from_plug" {{ 'checked' if w.settings.from_plug }}> Lesion = discoloured tissue joined to the plug
+    <span class="hint">(other patches are reported separately)</span></label>
+  <div style="margin-top:10px"><button onclick="saveSettings()">Save settings</button> <span class="hint">Then re-measure (open a time point → Re-measure all).</span></div>
+  <div class="okmsg" id="setok"></div>
+</div>
+</div>
+
+<div class="card">
+  <h2>2 · Dish labels and review</h2>
+  <p class="hint" style="font-size:13.5px">Click a time point above to open it: <b>Dish labels</b> to confirm dish numbers that
+  were not read from a printed label, <b>Photos &amp; review</b> to check the outlines, fix positions, redraw a leaf or lesion, or override values.</p>
+</div>
+<div class="card">
+  <h2>3 · Combined export</h2>
+  <p class="hint" style="font-size:13.5px">Writes each time point's <code>leaves.csv</code> and one workbook in
+    <code>analysis/summary</code>: every leaf at every time point, growth per day and AUDPC per leaf, means per host × genotype × isolate, and a list of leaves to check.</p>
+  <div class="row"><button class="primary" onclick="exportAll()">Export combined summary</button>
+    <button onclick="reveal('{{ w.out }}')">Show analysis folder in Finder</button></div>
+  <div class="okmsg" id="exok"></div><div class="err" id="exerr"></div>
+</div>
+<script>
+const W = '{{ w_id }}';
+const reveal = path => api('/api/p/x/reveal', { path });
+async function loadMap() {
+  const j = await api(`/api/w/${W}/samplemap`), m = j.samplemap || {};
+  $('#sm').innerHTML = `${m.png ? `<a href="#" onclick="reveal('${m.png}');return false" title="open the picture"><img src="/wsimg/${W}?w=700&t=${Date.now()}" style="width:100%;border-radius:6px;background:#fff"></a>` : '<div class="empty">no sample map yet</div>'}
+    <div><b>${m.dishes || 0} dishes</b>${m.leaves && m.leaves !== m.dishes ? ` (${m.leaves} leaves)` : ''}</div>
+    <div class="hint">${m.error ? '' : (m.how || '')}${m.source ? ' · ' + m.source.split('/').pop() : ''}</div>
+    ${(m.warnings || []).map(x => `<div class="tag warn" style="white-space:normal;display:block;margin-top:4px">${x}</div>`).join('')}
+    <div class="row" style="margin-top:8px;flex-wrap:wrap">${m.csv ? `<button onclick="reveal('${m.csv}')">Open</button>` : ''}
+      <button onclick="updMap(false)">Update</button>
+      <button onclick="printLabels()" title="one label per dish with the dish number and a marker the app reads">Print dish labels</button>
+      <button onclick="updMap(true)" title="convert your original sheet again (discards edits to the uniform map)">Convert original again</button>
+      <button onclick="openTemplate()">Blank template</button></div>`;
+}
+async function updMap(from_source) {
+  if (from_source && !confirm('Convert the original sample sheet again? Edits made to the uniform sample map are replaced.')) return;
+  try { await api(`/api/w/${W}/samplemap`, { from_source }); loadMap(); } catch (e) { alert(e.message); }
+}
+async function printLabels() {
+  try { const j = await api(`/api/w/${W}/labels_pdf`, {});
+    alert(`${j.labels} dish labels on ${j.pages} page(s). Print at 100 % (actual size), cut along the grey lines, tape one on each dish lid.`);
+    reveal(j.path); } catch (e) { alert(e.message); }
+}
+async function openTemplate() { const j = await api(`/api/w/${W}/template`, {}); reveal(j.path); }
+async function saveSettings() {
+  await api(`/api/w/${W}/settings`, { dish_mm: +$('#dish_mm').value, leaf_order: $('#leaf_order').value, plug_mm: +$('#plug_mm').value,
+    sensitivity: +$('#sensitivity').value, scale: $('#scale').value, plug_under_lesion: $('#plug_under_lesion').checked,
+    from_plug: $('#from_plug').checked, leaves_per_dish: +$('#leaves_per_dish').value, inoculated: $('#inoculated').value.trim() });
+  show($('#setok'), 'Saved for every time point. Re-measure to apply.'); setTimeout(() => show($('#setok'), ''), 3000);
+}
+const tag = r => r.running ? `<span class="tag info">measuring ${r.done}/${r.total}</span>` : r.queued ? '<span class="tag warn">queued</span>' : '';
+const HEAD = '<tr><th>Time point</th><th>Folder</th><th>Photos</th><th>Measured</th><th>Failed</th><th>To look at</th><th>Leaves</th><th>Dish no. known</th><th>Not in sample map</th><th>Reviewed</th><th></th></tr>';
+async function firstLoad() {
+  const list = (await api(`/api/w/${W}/status?list=1`)).timepoints, got = [];
+  $('#tbl').innerHTML = HEAD + list.map(s => `<tr><td><b>${s.label}</b></td><td colspan="10" class="hint">waiting…</td></tr>`).join('');
+  for (let i = 0; i < list.length; i++) {
+    $('#wsloadmsg').textContent = `Looking through the photos of ${list[i].label}… (${i + 1} of ${list.length} time points)`;
+    $('#wsloadbar').style.width = Math.round(100 * i / list.length) + '%';
+    const j = await api(`/api/w/${W}/status?label=${encodeURIComponent(list[i].label)}`);
+    got.push(...j.timepoints); drawRows(got.concat(list.slice(i + 1).map(s => ({ label: s.label, pending: true }))));
+  }
+  $('#wsloadbar').style.width = '100%'; $('#wsload').style.display = 'none';
+  setTimeout(refresh, 3000);
+}
+function drawRows(tps) {
+  let busy = false, eta = '';
+  $('#tbl').innerHTML = HEAD + tps.map(s => { if (s.pending) return `<tr><td><b>${s.label}</b></td><td colspan="10" class="hint">waiting…</td></tr>`;
+      const c = s.counts, r = s.run; busy = busy || r.running || r.queued; if (r.running) eta = r.message;
+      const pct = c.photos ? Math.round(100 * c.measured / c.photos) : 0;
+      return `<tr><td><b>${s.label}</b> ${tag(r)}</td><td class="hint">${s.folder}</td><td class="num">${c.photos}</td>
+        <td class="num">${c.measured} <span class="hint">(${pct}%)</span></td><td class="num">${c.failed}</td><td class="num">${c.flagged}</td>
+        <td class="num">${c.leaves}</td><td class="num">${c.dish_ok} / ${c.measured}</td><td class="num">${c.unmatched ? `<span class="tag warn">${c.unmatched}</span>` : 0}</td>
+        <td class="num">${c.reviewed}</td>
+        <td><a href="/p/${s.p_id}">open</a> · <a href="/p/${s.p_id}/labels">labels</a> · <a href="/p/${s.p_id}/photos">review</a></td></tr>`; }).join('');
+  $('#eta').textContent = eta; $('#go').disabled = busy; $('#stop').disabled = !busy;
+  return busy;
+}
+async function refresh() { const busy = drawRows((await api(`/api/w/${W}/status`)).timepoints); setTimeout(refresh, busy ? 2000 : 6000); }
+async function runAll(redo) { await api(`/api/w/${W}/run`, { redo }); setTimeout(refresh, 500); }
+async function stopAll() { await api(`/api/w/${W}/stop`, {}); setTimeout(refresh, 500); }
+async function exportAll() {
+  show($('#exerr'), ''); show($('#exok'), 'Exporting…');
+  try { const j = await api(`/api/w/${W}/export`, {});
+    $('#exok').innerHTML = `Saved <b>${j.path}</b> (${j.leaves} leaves; ${j.done.join(', ')})` + (j.checks ? `<br><span class="tag warn">${j.checks} to check</span> - see the <i>checks</i> sheet` : '') +
+      (j.skipped.length ? `<br>Skipped: ${j.skipped.join('; ')}` : '') + ` &nbsp;<a href="#" onclick="reveal('${j.folder}');return false">Show in Finder</a>`;
+  } catch (e) { show($('#exok'), ''); show($('#exerr'), e.message); }
+}
+firstLoad(); loadMap();
+</script>
+{% endblock %}

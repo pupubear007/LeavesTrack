@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}LeavesTrack{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><span class="dot"></span>LeavesTrack</a>
+  {% if p_id and p.cfg.get('workspace') %}
+  <nav><a href="{{ url_for('ws_page', w_id=wid(p.cfg.get('workspace'))) }}">← All time points</a></nav>
+  {% endif %}
+  {% if p_id %}
+  <nav>
+    <a href="{{ url_for('dashboard', p_id=p_id) }}" class="{{ 'on' if active=='dash' }}">Measure &amp; export</a>
+    <a href="{{ url_for('labels', p_id=p_id) }}" class="{{ 'on' if active=='labels' }}">Dish labels</a>
+    <a href="{{ url_for('photos', p_id=p_id) }}" class="{{ 'on' if active=='photos' }}">Photos &amp; review</a>
+  </nav>
+  <div class="proj">{{ p.cfg.get('name') }}</div>
+  {% elif w_id %}
+  <nav><a class="on" href="{{ url_for('ws_page', w_id=w_id) }}">All time points</a></nav>
+  <div class="proj">{{ w.root.name }}</div>
+  {% endif %}
+</header>
+<main>{% block body %}{% endblock %}</main>
+<footer class="hint" style="text-align:center;padding:18px 0 26px">LeavesTrack {{ version }} · University of Minnesota, McCaghey lab ·
+  All rights reserved, pending UMN review · log: ~/.leavestrack/log/app.log</footer>
+</body>
+</html>

@@ -1,0 +1,59 @@
+name: Build Mac app
+
+on:
+  push:
+    branches: [main]
+    paths:                   # builds when the version number or the packaging changes
+      - 'leavestrack/__init__.py'
+      - 'packaging/**'
+      - '.github/workflows/build-mac.yml'
+  workflow_dispatch:         # or run it by hand: Actions tab > Build Mac app > Run workflow
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-14        # Apple silicon (M1 and newer)
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pywebview pyobjc-framework-Vision
+      - name: Apple reader (source)
+        continue-on-error: true
+        run: python -c "import sys; from leavestrack.selftest import apple_check; sys.exit(apple_check())"
+      - name: Build LeavesTrack.app and .dmg
+        run: bash packaging/build_mac.sh
+      - name: Apple reader (bundled app)
+        continue-on-error: true
+        run: dist/LeavesTrack.app/Contents/MacOS/LeavesTrack --check-apple
+      - name: Check the app starts and serves its pages
+        run: |
+          dist/LeavesTrack.app/Contents/MacOS/LeavesTrack --no-window --port 8799 &
+          PID=$!
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8799/ >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8799/ | grep -q "experiment folder"
+          kill $PID
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LeavesTrack-mac
+          path: |
+            dist/*.dmg
+            log/
+      - name: Publish release v<version> (once per version; bump leavestrack/__init__.py for a new one)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="v$(python -c 'import leavestrack; print(leavestrack.__version__)')"
+          if gh release view "$V" >/dev/null 2>&1; then
+            gh release upload "$V" dist/*.dmg --clobber
+          else
+            gh release create "$V" dist/*.dmg --target "$GITHUB_SHA" --title "LeavesTrack $V" \
+              --notes-file packaging/HOW_TO_INSTALL.txt
+          fi

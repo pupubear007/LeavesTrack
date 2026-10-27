@@ -1,0 +1,119 @@
+{% extends 'base.html' %}
+{% set active = 'labels' %}
+{% block body %}
+<h1>Dish labels</h1>
+<p class="sub">One card per dish in each photo. Dishes with a printed label are known for certain. For the others, check the
+sample ID read from the handwritten label and click <b>✓ Confirm</b> (or press <kbd>Enter</kbd> to confirm and move on), or type
+the sample ID (e.g. MNSS6-8) or dish number over it.
+Click a picture to zoom in on the label or the whole photo.
+<span class="tag ok">marker</span> printed label, certain ·
+<span class="tag info">auto</span> read clearly from handwriting (Apple's reader on your Mac) ·
+<span class="tag warn">check</span> a guess, not used until confirmed.</p>
+<div class="filters" id="filters">
+  <button data-f="check" class="on">Needs checking</button>
+  <button data-f="all">All dishes</button>
+  <span style="margin-left:auto" class="row">
+    <label class="hint">picture size <input type="range" id="thsize" min="120" max="420" step="10" oninput="setThumb(this.value)" style="width:110px;vertical-align:middle"></label>
+    <select id="reader" title="how handwritten dish numbers are read" style="max-width:300px"></select>
+    <button id="detect">Read dish numbers</button>
+  </span>
+</div>
+<div class="row" style="justify-content:space-between;margin:-4px 0 10px">
+  <div class="okmsg" id="busy" style="margin:0"></div><span class="hint" id="cnt"></span>
+</div>
+<datalist id="dishlist"></datalist>
+<div id="cards" class="labels"></div>
+<div class="zv" id="lb">
+  <div class="zvbar">
+    <b id="lbcap"></b>
+    <div class="seg"><button id="zvlab" class="on" onclick="zvShow('label')">Label</button><button id="zvph" onclick="zvShow('photo')">Whole photo</button></div>
+    <button onclick="zvZoom(1/1.4)">−</button><button onclick="zvZoom(1.4)">+</button><button onclick="zvFit()">Fit</button>
+    <span class="hint" style="margin-left:auto">pinch or scroll to zoom · drag to move · Esc closes</span>
+    <button class="primary" onclick="zvClose()">Close</button>
+  </div>
+  <div class="zvbody" id="zvbody"><img id="lbimg" draggable="false"></div>
+</div>
+<script>
+const P = '{{ p_id }}';
+let cards = [], filt = 'check';
+const pct = c => c === '' || c === undefined ? '' : Math.round(100 * c) + '%';
+const state = c => c.source === 'checked' ? 'checked' : c.source === 'marker' ? 'marker' : c.source === 'auto' ? 'auto' : c.guess ? 'check' : 'none';
+const tagOf = c => { const s = state(c); return s === 'checked' ? '<span class="tag ok">checked</span>' : s === 'marker' ? '<span class="tag ok">marker</span>'
+  : s === 'auto' ? `<span class="tag info">auto ${pct(c.conf)}</span>` : s === 'check' ? `<span class="tag warn">check · ${pct(c.conf)}</span>` : '<span class="tag bad">not read</span>'; };
+const key = c => `${c.stem}#${c.k}`;
+function imgSrc(c, w) { return c.has_crop ? `/img/${P}/label/${c.stem}_${c.k}?w=${w}` : `/img/${P}/photo/${c.stem}?w=${w}`; }
+function draw() {
+  const show = cards.map((c, i) => [c, i]).filter(([c]) => filt === 'all' || ['check', 'none'].includes(state(c)));
+  $('#cards').innerHTML = show.map(([c, i]) => `<div class="lab ${state(c)}" data-i="${i}">
+      <img src="${imgSrc(c, 500)}" loading="lazy" onclick="zoom(${i})" style="height:calc(var(--th,150px) * .85);cursor:zoom-in" title="click to zoom in">
+      <div class="n">${c.image}${c.n_in_photo > 1 ? ` · dish ${c.k + 1} of ${c.n_in_photo}` : ''} · ${c.n_leaves} leaves ${tagOf(c)}</div>
+      <div class="row"><input type="text" list="dishlist" data-i="${i}" value="${c.sample_id || c.guess_sample || c.dish || c.guess || ''}" placeholder="sample ID or dish no."
+        class="${['checked', 'marker'].includes(state(c)) ? 'done' : state(c) === 'check' ? 'sugg' : ''}">
+        <button class="primary" onclick="confirmCard(${i})">✓</button></div></div>`).join('')
+    || `<div class="empty">${filt === 'check' ? 'Nothing left to check.' : 'No dishes.'}</div>`;
+  $$('#cards input').forEach(inp => inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); confirmCard(+inp.dataset.i); } });
+  const n = s => cards.filter(c => state(c) === s).length;
+  $('#cnt').textContent = `${cards.length} dishes · ${n('marker')} by marker · ${n('checked')} checked · ${n('auto')} auto · ${n('check') + n('none')} need checking`;
+}
+async function confirmCard(i) {
+  const inp = $(`#cards input[data-i="${i}"]`), dish = inp.value.trim();
+  if (!dish) { inp.focus(); inp.placeholder = 'type the sample ID'; return; }
+  const all = [...$$('#cards input')], j = all.indexOf(inp);
+  await api(`/api/p/${P}/dishes`, { items: { [key(cards[i])]: dish } });
+  cards = (await api(`/api/p/${P}/dishcards`)).cards; draw();
+  const nx = $$('#cards input')[filt === 'all' ? j + 1 : j];
+  if (nx) { nx.focus(); nx.select(); nx.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+}
+// ---- zoom viewer
+const ZV = { i: 0, kind: 'label', s: 1, x: 0, y: 0 };
+function zoom(i) { ZV.i = i; $('#lb').style.display = 'flex'; zvShow(cards[i].has_crop ? ZV.kind : 'photo'); }
+function zvClose() { $('#lb').style.display = 'none'; }
+function zvShow(kind) {
+  const c = cards[ZV.i]; ZV.kind = kind;
+  $('#zvlab').classList.toggle('on', kind === 'label'); $('#zvph').classList.toggle('on', kind === 'photo');
+  $('#lbcap').textContent = `${c.image} · ${c.sample_id || c.guess_sample || 'sample ?'}`;
+  const im = $('#lbimg'); im.onload = zvFit;
+  im.src = kind === 'label' && c.has_crop ? `/img/${P}/label/${c.stem}_${c.k}` : `/img/${P}/qc/${c.stem}?w=1800`;
+}
+function zvApply() { $('#lbimg').style.transform = `translate(${ZV.x}px,${ZV.y}px) scale(${ZV.s})`; }
+function zvFit() { const im = $('#lbimg'), b = $('#zvbody').getBoundingClientRect(); ZV.s = Math.min(b.width / im.naturalWidth, b.height / im.naturalHeight) * 0.95; ZV.x = ZV.y = 0; zvApply(); }
+function zvZoom(f, cx, cy) { cx = cx || 0; cy = cy || 0; const ns = Math.max(0.05, Math.min(30, ZV.s * f)), k = ns / ZV.s; ZV.x = cx - (cx - ZV.x) * k; ZV.y = cy - (cy - ZV.y) * k; ZV.s = ns; zvApply(); }
+(() => {
+  const body = $('#zvbody'); let drag = null;
+  body.addEventListener('wheel', e => { e.preventDefault(); const r = body.getBoundingClientRect();
+    zvZoom(Math.exp(-e.deltaY / (e.ctrlKey ? 100 : 300)), e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2); }, { passive: false });
+  body.addEventListener('mousedown', e => { drag = [e.clientX, e.clientY, ZV.x, ZV.y]; e.preventDefault(); });
+  window.addEventListener('mousemove', e => { if (drag) { ZV.x = drag[2] + e.clientX - drag[0]; ZV.y = drag[3] + e.clientY - drag[1]; zvApply(); } });
+  window.addEventListener('mouseup', () => { drag = null; });
+})();
+document.addEventListener('keydown', e => {
+  if ($('#lb').style.display !== 'flex') return;
+  if (e.key === 'Escape') zvClose(); else if (e.key === '+' || e.key === '=') zvZoom(1.4); else if (e.key === '-') zvZoom(1 / 1.4); else if (e.key === '0') zvFit();
+});
+function setThumb(px) { document.documentElement.style.setProperty('--th', px + 'px'); try { localStorage.setItem('lt_thumb', px); } catch (e) {} }
+(() => { let px = 170; try { px = +localStorage.getItem('lt_thumb') || 170; } catch (e) {} $('#thsize').value = px; setThumb(px); })();
+async function load() {
+  const j = await api(`/api/p/${P}/dishcards`);
+  cards = j.cards;
+  $('#dishlist').innerHTML = j.dishes.map(d => `<option value="${d.sample_id}" label="dish ${d.dish}">`).join('');
+  if (!cards.length) { $('#cards').innerHTML = '<div class="empty">Measure the photos first - the label crops are made while measuring.</div>'; return; }
+  const rd = await api(`/api/p/${P}/readers`);
+  $('#reader').innerHTML = Object.entries(rd.readers).map(([k, t]) => `<option value="${k}" ${k === rd.current ? 'selected' : ''}>${t}</option>`).join('')
+    || '<option value="">No handwriting reader on this computer (printed labels only)</option>';
+  const st = await api(`/api/p/${P}/detect_status`);
+  if (st.running) return poll();
+  draw();
+}
+async function detect() { await api(`/api/p/${P}/detect_dishes`, { reader: $('#reader').value }); poll(); }
+async function poll() {
+  const st = await api(`/api/p/${P}/detect_status`);
+  show($('#busy'), st.running ? `Reading dish numbers… ${st.total ? st.done + ' of ' + st.total : ''}` : (st.message || ''));
+  $('#detect').disabled = st.running;
+  if (st.running) return setTimeout(poll, 1500);
+  cards = (await api(`/api/p/${P}/dishcards`)).cards; draw();
+}
+$$('#filters button[data-f]').forEach(b => b.onclick = () => { filt = b.dataset.f; $$('#filters button[data-f]').forEach(x => x.classList.toggle('on', x === b)); draw(); });
+$('#detect').onclick = detect;
+load();
+</script>
+{% endblock %}

@@ -1,0 +1,461 @@
+{% extends 'base.html' %}
+{% set active = 'photos' %}
+{% block body %}
+<div class="navbtns">
+  <div class="row"><button id="prev">← Previous</button><button id="next">Next →</button>
+    <a class="btn" href="{{ url_for('photos', p_id=p_id) }}">All photos</a></div>
+  <div class="row"><b id="title"></b> <span id="tags"></span></div>
+  <div class="hint">keys: <kbd>←</kbd> <kbd>→</kbd> photos · <kbd>R</kbd> reviewed · <kbd>M</kbd> measure / redraw</div>
+</div>
+<div class="ph2">
+  <div>
+    <div class="row" style="margin-bottom:6px;flex-wrap:wrap">
+      <button class="primary" onclick="openMeasure('outline')" title="redraw the outline of a leaf or a lesion (polygon or brush)">✏️ Redraw outline</button>
+      <button onclick="openMeasure('move')" title="length, angle and scale by hand on the original photo (M)">📏 Measure by hand</button>
+      <button onclick="addLeaf()" title="draw a leaf the app missed">+ Missed leaf</button>
+      <span class="hint" id="mcount"></span></div>
+    <img class="qc" id="qc" alt="annotated photo" onclick="openMeasure('outline')" style="cursor:zoom-in;width:100%;border-radius:8px;display:block" title="click to redraw an outline">
+    <div class="hint legend" style="margin-top:6px">Outlines: <span style="background:#3ce63c"></span>leaf <span style="background:#ff1e1e"></span>lesion ·
+      tint: <span style="background:#288cff"></span>water-soaked <span style="background:#e63c28"></span>necrotic <span style="background:#e650e6"></span>white mycelium
+      <span style="background:#ffe600"></span>chlorotic (not lesion) <span style="background:#00ffff"></span>plug · white circle: dish edge (scale) · × = excluded</div>
+  </div>
+  <div class="side">
+    <div class="card" style="padding:14px">
+      <h2 style="margin-bottom:6px">Sample <span class="hint">(type the sample ID if it is wrong or missing)</span></h2>
+      <div id="dishes"></div>
+      <h2 style="margin:14px 0 6px">Leaves <span class="hint">(edit a value to override it; Pos. = leaf position)</span></h2>
+      <div style="overflow-x:auto"><table class="lv" id="leaves"></table></div>
+      <label class="f">Note</label><textarea id="note" rows="2"></textarea>
+      <label class="f"><input type="checkbox" id="excluded"> Exclude this whole photo from the export</label>
+      <label class="f"><input type="checkbox" id="reviewed"> Reviewed</label>
+      <div class="row" style="margin-top:12px;flex-wrap:wrap"><button class="primary" onclick="saveForm()">Save</button>
+        <button id="undosave" onclick="undoSave()" title="put this photo back to how it was before the last save (step by step)">Undo last save</button>
+        <button onclick="resetAuto()" title="drop redrawn outlines, changed values and hand measurements; dish numbers, positions and notes stay">Reset to automatic</button></div>
+      <div class="okmsg" id="fok"></div>
+      <div class="hint" id="flags" style="margin-top:12px"></div>
+    </div>
+  </div>
+</div>
+<div class="zv" id="lv">
+  <div class="zvbar"><b>Label</b><button onclick="lvZoom(1/1.4)">−</button><button onclick="lvZoom(1.4)">+</button><button onclick="lvFit()">Fit</button>
+    <span class="hint" style="margin-left:auto">drag to move · scroll to zoom · Esc closes</span><button class="primary" onclick="lvClose()">Close</button></div>
+  <div class="zvbody" id="lvbody"><img id="lvimg" draggable="false"></div>
+</div>
+<div class="mz" id="mz">
+  <div class="mzbar">
+    <div class="seg" id="mmode">
+      <button data-m="move" class="on" title="just look: drag to move, pinch or ⌘ + scroll to zoom (V)">✋ Move</button>
+      <button data-m="outline" title="redraw a leaf or lesion outline (O)">✏️ Outline</button>
+      <button data-m="length" title="click points; double-click or Enter to finish (L)">Length</button>
+      <button data-m="angle" title="end of arm 1, vertex, end of arm 2 (A)">Angle</button>
+      <button data-m="scale" title="two marks on a ruler, then type the distance (S)">Set scale</button>
+    </div>
+    <span id="mknownw" style="display:none">known length <input type="number" id="mknown" value="10" step="any" style="width:70px"> cm</span>
+    <span id="olbar" style="display:none" class="row">
+      <select id="olleaf" title="which leaf"></select>
+      <div class="seg"><button id="olk_leaf" onclick="olKind('leaf')">Leaf</button><button id="olk_lesion" onclick="olKind('lesion')">Lesion</button></div>
+      <div class="seg" id="oltool">
+        <button data-t="poly+" title="click corners around the area to ADD; double-click or Enter closes (P)">Polygon +</button>
+        <button data-t="poly-" title="click corners around the area to CUT AWAY (shift+P)">Polygon −</button>
+        <button data-t="brush+" title="paint to add (B)">Brush +</button>
+        <button data-t="brush-" title="paint to erase (E)">Brush −</button>
+      </div>
+      <label class="hint">size <input type="range" id="olsize" min="2" max="80" value="14" style="width:80px;vertical-align:middle"></label>
+      <button onclick="olUndo()" title="undo the last stroke (Z)">Undo</button>
+      <button onclick="olAuto()" title="forget the redrawn outline of this leaf / lesion">Automatic</button>
+      <button class="primary" onclick="olSave()">Save outline</button>
+    </span>
+    <button onclick="mzZoom(1/1.4)">−</button><button onclick="mzZoom(1.4)">+</button><button onclick="mzFit()">Fit</button>
+    <span class="hint" id="mscale" style="margin-left:auto"></span>
+    <button onclick="closeMeasure()">Done</button>
+  </div>
+  <div class="mzbody">
+    <canvas id="mcv"></canvas>
+    <div class="mzside">
+      <div class="hint" id="mhelp"></div>
+      <div id="olinfo" class="hint" style="margin-top:8px"></div>
+      <h3 style="margin:12px 0 6px">Hand measurements</h3>
+      <div id="mlist"></div>
+      <div class="hint" style="margin-top:10px">Drag to move the photo (in Move, Length, Angle, Polygon) · pinch or ⌘ + scroll to zoom ·
+        scroll to pan · Esc cancels. Hand measurements are saved with the photo and exported to hand_measurements.csv.</div>
+    </div>
+  </div>
+</div>
+<script>
+const P = '{{ p_id }}', STEM = '{{ stem }}';
+const VALS = [['leaf_area_cm2','Leaf cm²',2],['lesion_area_cm2','Lesion cm²',2],['pct_diseased','% lesion',1],['pct_chlorotic','% chlor.',1],
+  ['lesion_length_cm','L cm',2],['lesion_width_cm','W cm',2],['lesion_radius_mm','r mm',1]];
+let D, edits = {};
+async function load() {
+  D = await api(`/api/p/${P}/photo/${STEM}`);
+  const v = D.view;
+  $('#title').textContent = v.image;
+  $('#tags').innerHTML = (v.reviewed ? '<span class="tag ok">reviewed</span> ' : '') + (v.excluded ? '<span class="tag bad">excluded</span>' : '');
+  $('#qc').src = `/img/${P}/qc/${STEM}?w=1600&t=${Date.now()}`;
+  $('#undosave').textContent = D.history ? `Undo last save (${D.history})` : 'Undo last save'; $('#undosave').disabled = !D.history;
+  const nm = (D.measures || []).filter(m => m.kind !== 'scale').length;
+  $('#mcount').textContent = nm ? `${nm} hand measurement(s)` : '';
+  $('#note').value = v.note || ''; $('#excluded').checked = v.excluded; $('#reviewed').checked = v.reviewed;
+  $('#dishes').innerHTML = (v.dishes || []).map(d => `<div class="dishrow">${v.dishes.length > 1 ? `<span class="hint">dish ${d.k + 1} of ${v.dishes.length}</span>` : ''}
+      <input type="text" list="dl" data-k="${d.k}" value="${d.sample_id || d.dish || ''}" placeholder="${d.guess_sample || d.guess ? (d.guess_sample || d.guess) + '?' : 'sample ID'}" style="width:110px">
+      ${d.source === 'marker' ? '<span class="tag ok">printed label</span>' : d.source === 'checked' ? '<span class="tag ok">checked</span>' : d.source === 'auto' ? `<span class="tag info">read ${Math.round(100 * (d.conf || 0))}%</span>` : d.guess ? '<span class="tag warn">guess - confirm</span>' : '<span class="tag bad">unknown</span>'}
+      <span class="hint">${d.n_leaves} leaves</span>
+      ${d.label_crop ? `<img src="/img/${P}/label/${STEM}_${d.k}?w=200" onclick="lvOpen('${STEM}_${d.k}')" title="click to zoom">` : ''}</div>`).join('')
+    + `<datalist id="dl">${(D.samplemap_dishes || []).map(x => `<option value="${x.sample_id}" label="dish ${x.dish}">`).join('')}</datalist>`;
+  $$('#dishes input').forEach(i => i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); saveForm(); } });
+  drawLeaves();
+  $('#flags').textContent = (v.flags ? 'Photo note: ' + v.flags + '. ' : '') + `Scale: ${(+v.px_per_cm).toFixed(2)} px/cm (${v.scale_from}).` + (v.photo_time ? ` Taken ${v.photo_time}.` : '');
+  const list = JSON.parse(sessionStorage.getItem('lt_list') || 'null');
+  let prev = D.prev, next = D.next;
+  if (list && list.includes(STEM)) { const i = list.indexOf(STEM); prev = list[i - 1] || null; next = list[i + 1] || null; }
+  $('#prev').disabled = !prev; $('#next').disabled = !next;
+  $('#prev').onclick = () => prev && (location.href = `/p/${P}/photo/${prev}`);
+  $('#next').onclick = () => next && (location.href = `/p/${P}/photo/${next}`);
+  window._nav = { prev, next };
+}
+function drawLeaves() {
+  const L = D.view.leaves || [];
+  const onePerDish = L.every(l => String(l.position) === '1') && new Set(L.map(l => l.dish)).size === L.length;
+  $('#leaves').innerHTML = `<tr><th class="l">Dish</th><th class="l" ${onePerDish ? 'style="display:none"' : ''}>Pos.</th><th class="l">Sample</th>${VALS.map(c => `<th>${c[1]}</th>`).join('')}<th title="exclude this leaf">Excl.</th><th></th></tr>` +
+    L.map(l => `<tr data-n="${l.n}" class="${l.excluded ? 'exc' : ''}"><td class="l">${l.dish || '?'}</td>
+      <td class="l" ${onePerDish ? 'style="display:none"' : ''}><input class="pos" data-n="${l.n}" data-f="position" value="${l.position ?? ''}" title="leaf position in the dish"></td>
+      <td class="l" title="${l.flags}" style="white-space:normal;min-width:110px">${l.sample_id ? `<b>${l.sample_id}</b> <br><span class="hint">${l.host} ${l.isolate}${l.dpi !== null && l.dpi !== undefined ? ' · ' + (+l.dpi).toFixed(1) + ' dpi' : ''}</span>` : '<span class="tag warn">not in map</span>'}
+        ${l.flags ? '<span class="tag warn">!</span>' : ''} ${l.redrawn.length ? '<span class="tag info">redrawn</span>' : ''}</td>
+      ${VALS.map(([k, , d]) => `<td><input type="number" step="any" data-n="${l.n}" data-k="${k}" value="${l[k] === null || l[k] === undefined ? '' : (+l[k]).toFixed(d)}" class="${l.overridden.includes(k) ? 'over' : ''}"></td>`).join('')}
+      <td><input type="checkbox" data-n="${l.n}" data-f="excluded" ${l.excluded ? 'checked' : ''}></td>
+      <td><a href="#" onclick="openMeasure('outline', ${l.n});return false" title="redraw this leaf or its lesion">✏️</a></td></tr>`).join('')
+    || '<tr><td class="hint">No leaves found in this photo. Use “+ Missed leaf” to draw one.</td></tr>';
+  $$('#leaves tr[data-n]').forEach(tr => tr.title = (L.find(l => l.n == tr.dataset.n) || {}).flags || '');
+}
+function collect() {
+  const leaves = {};
+  const L = D.view.leaves || [];
+  $$('#leaves input[data-f="position"]').forEach(i => { const l = L.find(x => x.n == i.dataset.n);
+    if (String(l.position) !== i.value.trim()) (leaves[i.dataset.n] = leaves[i.dataset.n] || {}).position = i.value.trim(); });
+  $$('#leaves input[data-f="excluded"]').forEach(i => { const l = L.find(x => x.n == i.dataset.n);
+    if (l.excluded !== i.checked) (leaves[i.dataset.n] = leaves[i.dataset.n] || {}).excluded = i.checked; });
+  const byLeaf = {};                // leaf n -> values to keep overridden (the whole set is sent, so old overrides stay)
+  $$('#leaves input[data-k]').forEach(i => {
+    const l = L.find(x => x.n == i.dataset.n), k = i.dataset.k, orig = l[k], now = i.value.trim(), was = l.overridden.includes(k);
+    const prec = (VALS.find(c => c[0] === k) || [0, 0, 2])[2];
+    const changed = now !== '' && (orig === null || orig === undefined || Math.abs(+now - +orig) > 0.6 * Math.pow(10, -prec));
+    if (changed || was) byLeaf[i.dataset.n] = byLeaf[i.dataset.n] || {};
+    if (now !== '' && (changed || was)) byLeaf[i.dataset.n][k] = now;     // cleared box = back to automatic
+  });
+  for (const [n, vals] of Object.entries(byLeaf)) (leaves[n] = leaves[n] || {}).values = vals;
+  const dishes = {};
+  $$('#dishes input[data-k]').forEach(i => { const d = D.view.dishes.find(x => x.k == i.dataset.k);
+    if (![d.dish || '', d.sample_id || ''].includes(i.value.trim()) || (i.value.trim() && d.source !== 'checked' && d.source !== 'marker')) dishes[i.dataset.k] = i.value.trim() || null; });
+  return { leaves, dishes };
+}
+async function saveForm(extra) {
+  const c = collect();
+  await api(`/api/p/${P}/photo/${STEM}`, Object.assign({ note: $('#note').value, excluded: $('#excluded').checked,
+    reviewed: $('#reviewed').checked, leaves: c.leaves, dishes: c.dishes }, extra || {}));
+  show($('#fok'), 'Saved.'); setTimeout(() => show($('#fok'), ''), 1500); load();
+}
+async function undoSave() {
+  const j = await api(`/api/p/${P}/photo/${STEM}/undo`, {});
+  show($('#fok'), j.ok ? 'Last save undone.' : 'Nothing to undo.'); setTimeout(() => show($('#fok'), ''), 2000); MZ = null; load();
+}
+async function resetAuto() {
+  if (!confirm('Go back to the automatic measurement for this photo? Redrawn outlines, changed values and hand measurements are dropped (Undo last save brings them back).')) return;
+  const j = await api(`/api/p/${P}/photo/${STEM}/reset`, {});
+  show($('#fok'), j.ok ? 'Back to the automatic measurement.' : 'Already the automatic measurement.'); setTimeout(() => show($('#fok'), ''), 2000); MZ = null; load();
+}
+// ---- label zoom
+const LV = { s: 1, x: 0, y: 0 };
+function lvOpen(name) { $('#lv').style.display = 'flex'; const im = $('#lvimg'); im.onload = lvFit; im.src = `/img/${P}/label/${name}`; }
+function lvClose() { $('#lv').style.display = 'none'; }
+function lvApply() { $('#lvimg').style.transform = `translate(${LV.x}px,${LV.y}px) scale(${LV.s})`; }
+function lvFit() { const im = $('#lvimg'), b = $('#lvbody').getBoundingClientRect(); LV.s = Math.min(b.width / im.naturalWidth, b.height / im.naturalHeight) * 0.95; LV.x = LV.y = 0; lvApply(); }
+function lvZoom(f) { LV.s = Math.max(0.05, Math.min(30, LV.s * f)); lvApply(); }
+(() => { const body = $('#lvbody'); let drag = null;
+  body.addEventListener('wheel', e => { e.preventDefault(); lvZoom(Math.exp(-e.deltaY / 300)); }, { passive: false });
+  body.addEventListener('mousedown', e => { drag = [e.clientX, e.clientY, LV.x, LV.y]; e.preventDefault(); });
+  window.addEventListener('mousemove', e => { if (drag) { LV.x = drag[2] + e.clientX - drag[0]; LV.y = drag[3] + e.clientY - drag[1]; lvApply(); } });
+  window.addEventListener('mouseup', () => drag = null); })();
+
+// ======================================================= full-size photo: outline editor + measure by hand
+let MZ = null;     // {img, s, ox, oy, mode, cur:[], list:[], pxcm, scaleM}
+let OL = null;     // {n, kind, mask (canvas, MSx size), tool, undo:[], dirty, newLeaf}
+const MS = 0.5;    // outline masks are drawn at half the working size (about 0.15 mm per pixel)
+const mcv = $('#mcv'), mctx = mcv.getContext('2d');
+function openMeasure(mode, n) {
+  $('#mz').style.display = 'flex';
+  if (!MZ || MZ.stem !== STEM) {
+    const hand = (D.measures || []).filter(m => m.kind === 'scale').pop();
+    MZ = { stem: STEM, s: 1, ox: 0, oy: 0, mode: 'move', cur: [], list: (D.measures || []).filter(m => m.kind !== 'scale'),
+           scaleM: hand || null, pxcm: hand ? hand.px_per_cm : +D.view.px_per_cm, img: new Image() };
+    MZ.img.onload = () => { mzResize(); mzFit(); if (mode === 'outline') olStart(n); };
+    MZ.img.src = `/img/${P}/photo/${STEM}?w=${Math.max(...(D.work || [3000]))}`;
+  } else { mzResize(); if (mode === 'outline') olStart(n); }
+  mzMode(mode || 'move'); mzList();
+}
+function closeMeasure() {
+  if (OL && OL.dirty && !confirm('The outline was changed but not saved. Close anyway?')) return;
+  OL = null; $('#mz').style.display = 'none';
+}
+function mzResize() { const b = mcv.parentElement.getBoundingClientRect(); mcv.width = b.width - 290; mcv.height = b.height; mzDraw(); }
+function mzFit() { const im = MZ.img; MZ.s = Math.min(mcv.width / im.width, mcv.height / im.height); MZ.ox = (im.width - mcv.width / MZ.s) / 2; MZ.oy = (im.height - mcv.height / MZ.s) / 2; mzDraw(); }
+function mzZoom(f, cx, cy) {
+  cx = cx ?? mcv.width / 2; cy = cy ?? mcv.height / 2;
+  const ix = cx / MZ.s + MZ.ox, iy = cy / MZ.s + MZ.oy;
+  MZ.s = Math.max(0.05, Math.min(8, MZ.s * f)); MZ.ox = ix - cx / MZ.s; MZ.oy = iy - cy / MZ.s; mzDraw();
+}
+const scr = ([x, y]) => [(x - MZ.ox) * MZ.s, (y - MZ.oy) * MZ.s];
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const plen = pts => pts.slice(1).reduce((t, p, i) => t + dist(p, pts[i]), 0);
+function angle3(a, v, b) { const t = Math.atan2(a[1] - v[1], a[0] - v[0]) - Math.atan2(b[1] - v[1], b[0] - v[0]); let d = Math.abs(t * 180 / Math.PI) % 360; return d > 180 ? 360 - d : d; }
+const mzValue = m => m.kind === 'angle' ? angle3(...m.pts) : plen(m.pts) / MZ.pxcm;
+const fmtM = m => m.kind === 'angle' ? mzValue(m).toFixed(1) + '°' : mzValue(m).toFixed(2) + ' cm';
+function mzMode(m) {
+  MZ.mode = m; MZ.cur = [];
+  $$('#mmode button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  $('#mknownw').style.display = m === 'scale' ? 'inline' : 'none';
+  $('#olbar').style.display = m === 'outline' ? 'inline-flex' : 'none';
+  if (m === 'outline' && !OL) olStart();
+  mcv.style.cursor = m === 'move' ? 'grab' : 'crosshair';
+  $('#mhelp').innerHTML = { move: '<b>Move:</b> drag to move the photo, pinch or ⌘ + scroll to zoom.',
+    outline: '<b>Outline:</b> pick the leaf and whether to redraw the <b>leaf</b> or its <b>lesion</b>. <b>Polygon +/−</b>: click corners around an area, double-click or Enter to add it / cut it away. <b>Brush +/−</b>: paint. Zoom in on faint or water-soaked edges. Then <b>Save outline</b>: the values are recalculated.',
+    length: '<b>Length:</b> click points along a lesion or leaf (more points on curves). Double-click or Enter to finish.',
+    angle: '<b>Angle:</b> click the end of the first arm, the vertex, then the end of the second arm.',
+    scale: '<b>Set scale:</b> zoom in on a ruler, click two marks, type how far apart they are (cm) above.' }[m];
+  mzDraw();
+}
+// ---- outline editor
+function leafName(l) { return `dish ${l.dish || '?'} · pos ${l.position || '?'}${l.sample_id ? ' · ' + l.sample_id : ''}`; }
+function olStart(n) {
+  const L = D.view.leaves || [];
+  if (n === undefined) n = OL ? OL.n : (L[0] || {}).n;
+  $('#olleaf').innerHTML = L.map(l => `<option value="${l.n}" ${l.n == n ? 'selected' : ''}>${leafName(l)}</option>`).join('');
+  $('#olleaf').onchange = () => { if (OL && OL.dirty && !confirm('Discard the unsaved outline?')) { $('#olleaf').value = OL.n; return; } olLoad(+$('#olleaf').value, OL ? OL.kind : 'lesion'); };
+  if (n === undefined) { $('#olinfo').textContent = 'No leaves in this photo: use “+ Missed leaf”.'; return; }
+  olLoad(+n, OL ? OL.kind : 'lesion');
+}
+async function olLoad(n, kind, isNew) {
+  const W = D.work[0], H = D.work[1];
+  const c = document.createElement('canvas'); c.width = Math.round(W * MS); c.height = Math.round(H * MS);
+  OL = { n, kind, mask: c, tool: OL ? OL.tool : 'poly+', undo: [], dirty: false, newLeaf: isNew || null };
+  $('#olk_leaf').classList.toggle('on', kind === 'leaf'); $('#olk_lesion').classList.toggle('on', kind === 'lesion');
+  $$('#oltool button').forEach(b => b.classList.toggle('on', b.dataset.t === OL.tool));
+  if (!isNew) {
+    const j = await api(`/api/p/${P}/photo/${STEM}/outline?n=${n}&kind=${kind}`);
+    const x = c.getContext('2d'); x.fillStyle = olColour(); x.beginPath();
+    j.contours.forEach(poly => poly.forEach((p, i) => i ? x.lineTo(p[0] * MS, p[1] * MS) : x.moveTo(p[0] * MS, p[1] * MS)));
+    x.fill('evenodd');
+    if (j.contours.length) olFocus(j.contours);
+  }
+  olInfo(); mzDraw();
+}
+function olColour() { return OL && OL.kind === 'leaf' ? 'rgb(60,230,120)' : 'rgb(255,50,50)'; }
+function olFocus(cs) {      // zoom to the leaf
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  cs.forEach(p => p.forEach(([x, y]) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }));
+  const pad = 80, w = x1 - x0 + 2 * pad, h = y1 - y0 + 2 * pad;
+  MZ.s = Math.min(mcv.width / w, mcv.height / h, 3); MZ.ox = (x0 + x1) / 2 - mcv.width / MZ.s / 2; MZ.oy = (y0 + y1) / 2 - mcv.height / MZ.s / 2;
+}
+function olKind(k) {
+  if (!OL || OL.kind === k) return;
+  if (OL.dirty && !confirm('Discard the unsaved outline?')) return;
+  if (OL.newLeaf && k === 'lesion') { alert('Save the new leaf first, then draw its lesion.'); return; }
+  olLoad(OL.n, k);
+}
+function olInfo() {
+  if (!OL) return;
+  const l = (D.view.leaves || []).find(z => z.n == OL.n);
+  const area = olArea();
+  $('#olinfo').innerHTML = `${OL.newLeaf ? '<b>New leaf</b>' : `<b>${l ? leafName(l) : ''}</b>`} · redrawing the <b>${OL.kind}</b>: ${area.toFixed(2)} cm² now` +
+    (l && !OL.newLeaf ? ` (saved: ${OL.kind === 'leaf' ? fmt(l.leaf_area_cm2, 2) : fmt(l.lesion_area_cm2, 2)} cm²)` : '') + (OL.dirty ? ' · <b>not saved</b>' : '');
+}
+function olArea() {
+  const c = OL.mask, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0;
+  for (let i = 3; i < d.length; i += 16) if (d[i] > 127) n++;        // every 4th pixel
+  return n * 4 / (MS * MS) / (+D.view.px_per_cm) ** 2;
+}
+function olPush() { const c = document.createElement('canvas'); c.width = OL.mask.width; c.height = OL.mask.height; c.getContext('2d').drawImage(OL.mask, 0, 0); OL.undo.push(c); if (OL.undo.length > 12) OL.undo.shift(); }
+function olUndo() { if (!OL || !OL.undo.length) return; const c = OL.undo.pop(), x = OL.mask.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.drawImage(c, 0, 0); OL.dirty = true; olInfo(); mzDraw(); }
+function olPoly(pts, add) {
+  olPush();
+  const x = OL.mask.getContext('2d'); x.save(); x.globalCompositeOperation = add ? 'source-over' : 'destination-out';
+  x.fillStyle = olColour(); x.beginPath(); pts.forEach((p, i) => i ? x.lineTo(p[0] * MS, p[1] * MS) : x.moveTo(p[0] * MS, p[1] * MS)); x.closePath(); x.fill(); x.restore();
+  OL.dirty = true; olInfo();
+}
+function olDab(p, q, add) {
+  const x = OL.mask.getContext('2d'); x.save(); x.globalCompositeOperation = add ? 'source-over' : 'destination-out';
+  x.strokeStyle = x.fillStyle = olColour(); x.lineCap = 'round'; x.lineWidth = 2 * olR() * MS;
+  x.beginPath(); x.moveTo(q[0] * MS, q[1] * MS); x.lineTo(p[0] * MS, p[1] * MS); x.stroke(); x.restore();
+  OL.dirty = true;
+}
+const olR = () => +$('#olsize').value / MZ.s;       // brush radius in working pixels (size = screen pixels)
+async function olSave() {
+  if (!OL) return;
+  const body = { n: OL.n, kind: OL.kind, png: OL.mask.toDataURL('image/png') };
+  if (OL.newLeaf) body.new = OL.newLeaf;
+  try {
+    const j = await api(`/api/p/${P}/photo/${STEM}/mask`, body);
+    OL.dirty = false; OL.newLeaf = null; OL.n = j.n; D.view = j.view; drawLeaves();
+    $('#qc').src = `/img/${P}/qc/${STEM}?w=1600&t=${Date.now()}`; olStart(j.n); olInfo();
+    D.history = (D.history || 0) + 1; $('#undosave').textContent = `Undo last save (${D.history})`; $('#undosave').disabled = false;
+  } catch (e) { alert(e.message); }
+}
+async function olAuto() {
+  if (!OL || OL.newLeaf) return;
+  if (!confirm(`Forget the redrawn ${OL.kind} outline of this leaf and use the automatic one?`)) return;
+  const j = await api(`/api/p/${P}/photo/${STEM}/mask`, { n: OL.n, kind: OL.kind, png: null });
+  D.view = j.view; drawLeaves(); $('#qc').src = `/img/${P}/qc/${STEM}?w=1600&t=${Date.now()}`; olLoad(OL.n, OL.kind);
+}
+async function addLeaf() {
+  const ds = D.view.dishes || [];
+  let k = 0;
+  if (ds.length > 1) { const a = prompt(`Which dish in the photo is the leaf in (1-${ds.length}, left to right as found)?`, '1'); if (!a) return; k = (+a || 1) - 1; }
+  const pos = prompt('Leaf position of the new leaf in its dish?', ''); if (pos === null) return;
+  openMeasure('outline');
+  const go = () => { olLoad(-1, 'leaf', { container: k, position: pos }); mzMode('outline'); };
+  if (MZ.img.complete) go(); else MZ.img.addEventListener('load', go, { once: true });
+}
+$$('#oltool button').forEach(b => b.onclick = () => { if (!OL) return; OL.tool = b.dataset.t; MZ.cur = []; $$('#oltool button').forEach(x => x.classList.toggle('on', x === b)); mzDraw(); });
+// ---- drawing
+function mzDraw() {
+  if (!MZ || !MZ.img.complete) return;
+  const c = mctx; c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = '#14201a'; c.fillRect(0, 0, mcv.width, mcv.height);
+  c.setTransform(MZ.s, 0, 0, MZ.s, -MZ.ox * MZ.s, -MZ.oy * MZ.s); c.drawImage(MZ.img, 0, 0);
+  if (MZ.mode === 'outline' && OL) { c.globalAlpha = 0.38; c.drawImage(OL.mask, 0, 0, OL.mask.width / MS, OL.mask.height / MS); c.globalAlpha = 1; }
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  const shape = (pts, col, text, close) => {
+    c.lineWidth = 2; c.strokeStyle = col; c.beginPath(); pts.forEach((p, i) => { const [x, y] = scr(p); i ? c.lineTo(x, y) : c.moveTo(x, y); }); if (close) c.closePath(); c.stroke();
+    pts.forEach(p => { const [x, y] = scr(p); c.fillStyle = col; c.beginPath(); c.arc(x, y, 3.5, 0, 7); c.fill(); });
+    if (text && pts.length) { const [x, y] = scr(pts[pts.length - 1]); c.font = 'bold 14px -apple-system,sans-serif'; c.lineWidth = 4; c.strokeStyle = '#000'; c.strokeText(text, x + 8, y - 8); c.fillStyle = col; c.fillText(text, x + 8, y - 8); }
+  };
+  if (MZ.mode !== 'outline') {
+    if (MZ.scaleM) shape(MZ.scaleM.pts, '#ffffff', 'scale');
+    MZ.list.forEach((m, i) => shape(m.pts, m.kind === 'angle' ? '#ffd23f' : '#3ff5c2', `#${i + 1} ${fmtM(m)}`));
+  }
+  if (MZ.cur.length) {
+    const pts = MZ.cur.concat(MZ.hover ? [MZ.hover] : []);
+    const live = MZ.mode === 'outline' ? '' : MZ.mode === 'angle' ? (pts.length === 3 ? angle3(...pts).toFixed(1) + '°' : '')
+      : MZ.mode === 'scale' ? plen(pts).toFixed(0) + ' px' : (plen(pts) / MZ.pxcm).toFixed(2) + ' cm';
+    shape(pts, MZ.mode === 'outline' ? (OL.tool === 'poly-' ? '#ffd23f' : '#ffffff') : '#ff4fd8', live, MZ.mode === 'outline');
+  }
+  if (MZ.mode === 'outline' && OL && OL.tool.startsWith('brush') && MZ.hover) {
+    const [x, y] = scr(MZ.hover); c.strokeStyle = OL.tool === 'brush-' ? '#ffd23f' : '#fff'; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, +$('#olsize').value, 0, 7); c.stroke();
+  }
+  $('#mscale').textContent = `scale ${MZ.pxcm.toFixed(2)} px/cm (${MZ.scaleM ? 'set by hand' : D.view.scale_from || 'automatic'})`;
+}
+function mzList() {
+  const L = D.view.leaves || [];
+  const opts = m => '<option value="">put into…</option>' + (m.kind === 'angle' ? '' : L.flatMap(l =>
+    [['lesion_length_cm', 'length'], ['lesion_width_cm', 'width'], ['lesion_radius_mm', 'radius']].map(([k, t]) =>
+      `<option value="${l.n}|${k}" ${m.label === l.n + '|' + k ? 'selected' : ''}>pos ${l.position} lesion ${t}</option>`)).join(''));
+  $('#mlist').innerHTML = MZ.list.map((m, i) => `<div class="mrow"><b>#${i + 1}</b> ${m.kind} <b>${fmtM(m)}</b>
+     <select onchange="mzUse(${i}, this.value)">${opts(m)}</select> <a href="#" onclick="mzDel(${i});return false" title="delete">✕</a></div>`).join('')
+    || '<div class="hint">None yet.</div>';
+  $('#mcount').textContent = MZ.list.length ? `${MZ.list.length} hand measurement(s)` : '';
+  $('#mlist').insertAdjacentHTML('beforeend', MZ.scaleM ? `<div class="mrow">scale set by hand: <b>${MZ.pxcm.toFixed(2)} px/cm</b>
+     <a href="#" onclick="mzAutoScale();return false">back to automatic</a></div>` : '');
+}
+function mzAutoScale() { MZ.scaleM = null; MZ.pxcm = +D.view.px_per_cm; mzSave(); }
+async function mzSave() {
+  const out = MZ.list.map(m => Object.assign({}, m, { value: +mzValue(m).toFixed(3), unit: m.kind === 'angle' ? 'deg' : 'cm', px_per_cm: MZ.pxcm }));
+  if (MZ.scaleM) out.push(MZ.scaleM);
+  D.measures = out;
+  await api(`/api/p/${P}/photo/${STEM}`, { measures: out });
+  mzList(); mzDraw();
+}
+async function mzUse(i, key) {
+  const m = MZ.list[i]; m.label = key;
+  await mzSave();
+  if (key) {
+    const [n, k] = key.split('|'), val = k === 'lesion_radius_mm' ? mzValue(m) * 10 : mzValue(m);
+    const inp = $(`#leaves input[data-n="${n}"][data-k="${k}"]`); if (inp) { inp.value = val.toFixed(2); inp.classList.add('over'); }
+    await saveForm();
+  }
+}
+function mzDel(i) { MZ.list.splice(i, 1); mzSave(); }
+function mzFinish() {
+  const pts = MZ.cur; MZ.cur = [];
+  if (MZ.mode === 'outline' && pts.length >= 3 && OL && OL.tool.startsWith('poly')) { olPoly(pts, OL.tool === 'poly+'); }
+  else if (MZ.mode === 'length' && pts.length >= 2) { MZ.list.push({ kind: 'length', pts }); mzSave(); }
+  else if (MZ.mode === 'angle' && pts.length === 3) { MZ.list.push({ kind: 'angle', pts }); mzSave(); }
+  else if (MZ.mode === 'scale' && pts.length === 2) {
+    const known = +$('#mknown').value;
+    if (!(known > 0)) { alert('Type the known length in cm first.'); return; }
+    MZ.pxcm = dist(pts[0], pts[1]) / known;
+    MZ.scaleM = { kind: 'scale', pts, known_cm: known, px_per_cm: MZ.pxcm, value: +MZ.pxcm.toFixed(3), unit: 'px/cm' };
+    mzSave(); mzMode('move');
+  }
+  mzDraw();
+}
+(() => {   // mouse: drag pans (or paints with a brush), click adds a point, double-click finishes
+  let down = null, moved = false, painting = false, last = null;
+  const imgxy = e => { const r = mcv.getBoundingClientRect(); return [(e.clientX - r.left) / MZ.s + MZ.ox, (e.clientY - r.top) / MZ.s + MZ.oy]; };
+  const brush = () => MZ.mode === 'outline' && OL && OL.tool.startsWith('brush');
+  mcv.addEventListener('mousedown', e => {
+    if (brush() && !e.altKey) { olPush(); painting = true; last = imgxy(e); olDab(last, last, OL.tool === 'brush+'); mzDraw(); return; }
+    down = [e.clientX, e.clientY, MZ.ox, MZ.oy]; moved = false;
+  });
+  window.addEventListener('mousemove', e => {
+    if (!MZ || $('#mz').style.display !== 'flex') return;
+    if (painting) { const p = imgxy(e); olDab(p, last, OL.tool === 'brush+'); last = p; MZ.hover = p; mzDraw(); return; }
+    if (down) {
+      const dx = e.clientX - down[0], dy = e.clientY - down[1];
+      if (Math.hypot(dx, dy) > 4) moved = true;
+      if (moved) { MZ.ox = down[2] - dx / MZ.s; MZ.oy = down[3] - dy / MZ.s; mcv.style.cursor = 'grabbing'; }
+    }
+    if (e.target === mcv) MZ.hover = imgxy(e);
+    mzDraw();
+  });
+  window.addEventListener('mouseup', e => {
+    if (painting) { painting = false; olInfo(); return; }
+    if (!down) return; const wasMove = moved; down = null; mcv.style.cursor = MZ.mode === 'move' ? 'grab' : 'crosshair';
+    if (wasMove || e.target !== mcv || MZ.mode === 'move') return;
+    if (MZ.mode === 'outline' && !(OL && OL.tool.startsWith('poly'))) return;
+    MZ.cur.push(imgxy(e));
+    if ((MZ.mode === 'angle' && MZ.cur.length === 3) || (MZ.mode === 'scale' && MZ.cur.length === 2)) mzFinish();
+    mzDraw();
+  });
+  mcv.addEventListener('dblclick', e => {
+    if (MZ.mode === 'move') { const r = mcv.getBoundingClientRect(); return mzZoom(2, e.clientX - r.left, e.clientY - r.top); }
+    if (MZ.mode !== 'length' && MZ.mode !== 'outline') return;
+    if (MZ.cur.length >= 2 && dist(MZ.cur[MZ.cur.length - 1], MZ.cur[MZ.cur.length - 2]) * MZ.s < 6) MZ.cur.pop();
+    mzFinish();
+  });
+  mcv.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = mcv.getBoundingClientRect();
+    if (e.ctrlKey || e.metaKey) mzZoom(Math.exp(-e.deltaY / 200), e.clientX - r.left, e.clientY - r.top);
+    else { MZ.ox += e.deltaX / MZ.s; MZ.oy += e.deltaY / MZ.s; mzDraw(); }
+  }, { passive: false });
+  window.addEventListener('resize', () => MZ && $('#mz').style.display === 'flex' && mzResize());
+  $$('#mmode button').forEach(b => b.onclick = () => mzMode(b.dataset.m));
+})();
+document.addEventListener('keydown', e => {
+  if ($('#lv').style.display === 'flex') { if (e.key === 'Escape') lvClose(); return; }
+  if ($('#mz').style.display === 'flex') {
+    if (['INPUT', 'SELECT'].includes(document.activeElement.tagName) && document.activeElement.type !== 'range') { if (e.key === 'Enter') document.activeElement.blur(); return; }
+    const tool = t => { const b = $(`#oltool button[data-t="${t}"]`); if (b && MZ.mode === 'outline') b.click(); };
+    if (e.key === 'Escape') { if (MZ.cur.length) { MZ.cur = []; mzDraw(); } else closeMeasure(); }
+    else if (e.key === 'Enter') mzFinish();
+    else if (e.key === 'Backspace') { e.preventDefault(); MZ.cur.pop(); mzDraw(); }
+    else if ('vVhH'.includes(e.key)) mzMode('move');
+    else if ('oO'.includes(e.key)) mzMode('outline');
+    else if ('lL'.includes(e.key)) mzMode('length');
+    else if ('aA'.includes(e.key)) mzMode('angle');
+    else if ('sS'.includes(e.key)) mzMode('scale');
+    else if (e.key === 'p') tool('poly+'); else if (e.key === 'P') tool('poly-');
+    else if ('bB'.includes(e.key)) tool('brush+'); else if ('eE'.includes(e.key)) tool('brush-');
+    else if ('zZ'.includes(e.key) && MZ.mode === 'outline') olUndo();
+    else if (e.key === '+' || e.key === '=') mzZoom(1.4);
+    else if (e.key === '-') mzZoom(1 / 1.4);
+    else if (e.key === '0') mzFit();
+    return;
+  }
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  if (e.key === 'm' || e.key === 'M') return openMeasure('move');
+  if (e.key === 'ArrowLeft' && window._nav.prev) location.href = `/p/${P}/photo/${window._nav.prev}`;
+  if (e.key === 'ArrowRight' && window._nav.next) location.href = `/p/${P}/photo/${window._nav.next}`;
+  if (e.key === 'r' || e.key === 'R') { $('#reviewed').checked = !$('#reviewed').checked; saveForm(); }
+});
+load();
+</script>
+{% endblock %}

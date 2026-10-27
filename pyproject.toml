@@ -1,0 +1,17 @@
+[project]
+name = "leavestrack"
+version = "0.1.0"
+license = "LicenseRef-AllRightsReserved"
+license-files = ["LICENSE"]
+description = "Mac app that measures lesions on detached-leaf assay photos (Petri dishes) and their growth over time"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "opencv-python", "pillow", "pillow-heif", "openpyxl", "flask", "matplotlib"]
+
+[project.scripts]
+leavestrack = "leavestrack.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["leavestrack*"]
+
+[tool.setuptools.package-data]
+leavestrack = ["templates/*.html", "static/*"]
