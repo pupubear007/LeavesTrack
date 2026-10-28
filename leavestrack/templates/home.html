@@ -19,6 +19,8 @@ Petri dishes, then lesion growth and AUDPC per leaf and per isolate / genotype a
     <button class="primary" onclick="scanWs()">Look inside</button></div>
   <div class="err" id="wserr"></div>
   <div id="wsscan" style="display:none;margin-top:14px">
+    <div id="wsexp" style="display:none"></div>
+    <div id="wsbody">
     <div class="tablewrap"><table class="t" id="wstbl"></table></div>
     <div id="smcell" style="margin-top:10px"></div>
     <div class="grid2" style="margin-top:6px">
@@ -33,6 +35,7 @@ Petri dishes, then lesion growth and AUDPC per leaf and per isolate / genotype a
     </div>
     <div style="margin-top:12px"><button class="primary" onclick="createWs()">Set up this experiment</button>
       <span class="hint">Nothing is measured yet; you start that on the next page. Settings can be changed there.</span></div>
+    </div>
   </div>
   {% if recent_ws %}<div style="margin-top:14px"><span class="hint">Recent experiments:</span>
     {% for r in recent_ws %}<a href="{{ url_for('ws_page', w_id=wid(r)) }}" style="margin-left:10px"><b>{{ r.split('/')[-1] }}</b></a>{% endfor %}</div>{% endif %}
@@ -100,6 +103,8 @@ async function scanWs() {
   show($('#wserr'), '');
   const done = busyBtn(document.querySelector('button[onclick="scanWs()"]'), 'Looking inside… (counting photos, reading the sample sheet)');
   try { const j = await api('/api/workspace/scan', { root: $('#wsroot').value }); SCAN = j;
+    if (j.experiments) { showExperiments(j); done(); return; }
+    $('#wsexp').style.display = 'none'; $('#wsbody').style.display = '';
     $('#wstbl').innerHTML = '<tr><th></th><th>Photo folder</th><th>Photos</th><th>Days after inoculation <span class="hint">(from the name; empty = photo times)</span></th><th>Output</th></tr>' +
       j.timepoints.map((t, i) => `<tr><td><input type="checkbox" checked data-i="${i}" class="use"></td><td><b>${t.name}</b></td><td class="num">${t.n_photos}</td>
         <td><input type="number" step="any" class="hrs" data-i="${i}" value="${t.hours === null || t.hours === undefined ? '' : t.hours / 24}" style="max-width:110px" placeholder="from photos"></td>
@@ -113,6 +118,19 @@ async function scanWs() {
   } catch (e) { show($('#wserr'), e.message); $('#wsscan').style.display = 'none'; }
   done();
 }
+function showExperiments(j) {
+  $('#wsexp').innerHTML = `<p><b>This folder holds ${j.experiments.length} experiments</b>, each with its own time-point folders.
+    LeavesTrack works on <b>one experiment at a time</b> (one inoculation day, all its time points), so time points
+    of different experiments are not mixed. Choose one:</p>
+    <table class="t"><tr><th>Experiment</th><th>Time-point folders</th><th>Photos</th><th></th></tr>` +
+    j.experiments.map((e, i) => `<tr><td><b>${e.name}</b></td><td class="num">${e.n_timepoints}</td><td class="num">${e.n_photos}</td>
+      <td><button class="btn" data-i="${i}" onclick="openExp(this)">${e.set_up ? 'Open' : 'Look inside'}</button>
+      ${e.set_up ? '<span class="tag info">set up</span>' : ''}</td></tr>`).join('') + '</table>' +
+    (j.old_setup ? `<p class="hint">An earlier setup treated the whole folder as one experiment. Its results in
+      <code>analysis/</code> of this folder are no longer used; you can delete that <code>analysis</code> folder.</p>` : '');
+  $('#wsexp').style.display = 'block'; $('#wsbody').style.display = 'none'; $('#wsscan').style.display = 'block';
+}
+function openExp(btn) { $('#wsroot').value = SCAN.experiments[+btn.dataset.i].folder; scanWs(); }
 async function createWs() {
   const tps = SCAN.timepoints.map((t, i) => { const d = $(`.hrs[data-i="${i}"]`).value;
     return Object.assign({}, t, { use: $(`.use[data-i="${i}"]`).checked, hours: d === '' ? null : 24 * +d }); });

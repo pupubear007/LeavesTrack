@@ -1065,6 +1065,19 @@ def samplemap_source(root):
     return files[0] if files else None
 
 
+def _has_photos(d):
+    return any(f.suffix.lower() in LS.IMG_EXT and not f.name.startswith('.') for f in d.rglob('*'))
+
+
+def _is_experiment(d):
+    """A folder whose photos sit in sub-folders (its time points), or that has its own sample map."""
+    if any((d / x).is_dir() for x in ('samplemap', 'sample_map', 'photos')):
+        return True
+    loose = any(f.is_file() and f.suffix.lower() in LS.IMG_EXT for f in d.iterdir())
+    subs = [x for x in d.iterdir() if x.is_dir() and not x.name.startswith('.') and x.name != OUT and _has_photos(x)]
+    return bool(subs) and not loose
+
+
 def scan_workspace(root):
     """Time-point photo folders and the sample sheet of one experiment folder. Nothing is written."""
     root = Path(root).expanduser()
@@ -1084,6 +1097,13 @@ def scan_workspace(root):
         n = sum(1 for f in proot.iterdir() if f.suffix.lower() in LS.IMG_EXT)
         raise RuntimeError(f'no time-point folders in {proot}' + (f' ({n} photos lie loose there: put them in one '
                                                                    f'folder per time point, e.g. 24h/, 48h/, 72h/)' if n else ''))
+    # a folder that holds several experiments (each with its own time-point folders) is not one experiment
+    exps = [t for t in tps if _is_experiment(Path(t['folder']))]
+    if exps and len(exps) * 2 >= len(tps) and not any(t['hours'] is not None for t in tps):
+        return dict(root=str(root), experiments=[dict(folder=t['folder'], name=t['name'], n_photos=t['n_photos'],
+                    n_timepoints=sum(1 for x in Path(t['folder']).iterdir() if x.is_dir() and _has_photos(x)),
+                    set_up=(Path(t['folder']) / OUT / WS_FILE).exists()) for t in tps],
+                    old_setup=(root / OUT / WS_FILE).exists())
     tps.sort(key=lambda t: (t['hours'] is None, t['hours'] or 0, t['name']))
     for t in tps:
         t['exists'] = (Path(t['out']) / 'project.json').exists()
@@ -1115,7 +1135,9 @@ def create_workspace(root, timepoints, settings=None):
     if not (out / 'samplemap' / 'samplemap_template.xlsx').exists():
         SM.make_template(out / 'samplemap' / 'samplemap_template.xlsx')
     old = read_json(out / WS_FILE, {}) or {}
-    st = dict(SETTINGS, **(old.get('settings') or {}), **(settings or {}))
+    st = dict(SETTINGS)
+    st.update(old.get('settings') or {})
+    st.update(settings or {})
     sm_info = _make_samplemap(root, from_source=False)
     projects = []
     for t in timepoints:
