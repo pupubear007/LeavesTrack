@@ -311,6 +311,26 @@ def split_leaves(mask, ppc, expected=None):
     return out
 
 
+def trim_slivers(leaf, ppc, width_cm=0.16):
+    """Take off thin strips joined to a leaf (reflections along the dish wall, condensation lines), keeping the
+    leaf's own edge, tip and petiole."""
+    r = max(1, int(round(width_cm / 2 * ppc)))
+    op = cv2.morphologyEx(leaf, cv2.MORPH_OPEN, disk(r))
+    if not op.any():
+        return leaf
+    n, lab, st, _ = cv2.connectedComponentsWithStats(op, 8)
+    big = st[1:, cv2.CC_STAT_AREA].max()
+    keep = np.zeros(n, bool); keep[1:] = st[1:, cv2.CC_STAT_AREA] >= 0.03 * big
+    core = keep[lab].astype(np.uint8)
+    out = leaf & cv2.dilate(core, disk(r + 2))
+    # pieces of the leaf narrower than the strip but joined over a long stretch (petiole, tip) come back
+    n2, lab2, st2, _ = cv2.connectedComponentsWithStats((leaf & (1 - out)).astype(np.uint8), 8)
+    for i in range(1, n2):
+        if st2[i, cv2.CC_STAT_AREA] < 0.002 * leaf.sum():          # small bits along the edge: keep (serrations)
+            out[lab2 == i] = 1
+    return out
+
+
 def keep_leaves(ll, lab, expected=None):
     """Drop pieces that are not leaf (glass-rim reflections, mycelium on the paper, a label edge: little colour),
     then keep the `expected` largest leaves. Returns (relabelled image, number of pieces dropped)."""
@@ -324,7 +344,9 @@ def keep_leaves(ll, lab, expected=None):
     keep.sort(reverse=True)
     dropped = int(ll.max()) - len(keep)
     if expected == 1 and keep:                            # one leaf per dish: every leaf-like piece is that leaf
-        out = np.isin(ll, [k for _, k in keep]).astype(ll.dtype)       # (a leaf broken up by mycelium or a fold)
+        big = [k for n, k in keep if n >= 0.03 * keep[0][0]]           # (a leaf broken up by mycelium or a fold),
+        dropped += len(keep) - len(big)                                # but not slivers along the dish wall
+        out = np.isin(ll, big).astype(ll.dtype)
         return out, dropped
     if expected:
         dropped += max(0, len(keep) - expected)
@@ -692,6 +714,7 @@ def process(path, outdir, expected=None, fallback_ppc=None):
     leaves = []
     for n, ((c, ll, k, position, cent), (ref, frac)) in enumerate(zip(found, refs), 1):
         leaf = (ll == k).astype(np.uint8)
+        leaf = trim_slivers(leaf, ppc)
         x, y, w, h = cv2.boundingRect(leaf)
         sl = (slice(y, y + h), slice(x, x + w))
         href, ref_from = ref, 'leaf'
@@ -706,6 +729,10 @@ def process(path, outdir, expected=None, fallback_ppc=None):
         cls_out[(les == 0) & np.isin(cls, LESION)] = CLASS['healthy']
         cls_out[plug_m > 0] = CLASS['plug']
         plug_full = (plug[0] + x, plug[1] + y, plug[2]) if plug else None
+        outl = auto_outlines(leaf[sl], les, cls_out, ppc, (x, y))
+        lf2, les, cls_out = parts_masks(outl, (h, w), (x, y), cls_out)
+        if lf2.any():                                   # the measured leaf is the smoothed outline
+            leaf = np.zeros_like(leaf); leaf[sl] = lf2
         t = traits(leaf[sl], les, cls_out, ppc, plug)
         t['other_discoloured_cm2'] = round(float(other.sum()) / ppc ** 2, 4)
         leaf_lab[sl][leaf[sl] > 0] = n
@@ -722,7 +749,8 @@ def process(path, outdir, expected=None, fallback_ppc=None):
         leaves.append(dict(n=n, container=c['k'], dish=c['dish'], position=position,
                            centroid=[round(v, 1) for v in cent], bbox=[int(x), int(y), int(w), int(h)],
                            plug=[round(v, 1) for v in plug_full] if plug_full else None,
-                           healthy_lab=[round(float(v), 1) for v in href], healthy_from=ref_from, traits=t, flags=lf_flags))
+                           healthy_lab=[round(float(v), 1) for v in href], healthy_from=ref_from, traits=t, flags=lf_flags,
+                           outlines=outl))
     cv2.imwrite(str(outdir / 'masks' / f'{path.stem}_leaves.png'), leaf_lab)
     cv2.imwrite(str(outdir / 'masks' / f'{path.stem}_class.png'), cls_all)
     draw_qc(bgr, leaf_lab, cls_all, leaves, containers, outdir / 'qc' / f'{path.stem}_qc.jpg')
@@ -730,6 +758,103 @@ def process(path, outdir, expected=None, fallback_ppc=None):
                 px_per_cm=round(float(ppc), 4), scale_from=scale_from, flags='; '.join(dict.fromkeys(flags)),
                 containers=containers, markers=[{k: v for k, v in m.items() if k != 'corners'} for m in markers],
                 leaves=leaves, settings={k: P[k] for k in ('dish_mm', 'plug_mm', 'sensitivity', 'leaf_order', 'scale', 'leaves_per_dish')})
+
+
+# ---------------------------------------------------------------- editable outlines of the parts of a leaf
+# Every leaf is described by four outlines a person can see and edit: the leaf edge, the lesion edge (necrotic +
+# water-soaked + mycelium, from the plug), the necrotic (brown) part inside the lesion, and the chlorotic (yellow)
+# halo or patches. Water-soaked = lesion - necrotic; chlorotic counts only outside the lesion. The traits are always
+# computed from these outlines, so editing an edge changes the numbers in the same way as the automatic measurement.
+PARTS = ('leaf', 'lesion', 'necrotic', 'chlorotic')
+
+
+def mask_polys(m, ppc, smooth_cm=0.04, min_cm2=0.01, spacing_cm=0.1, offset=(0, 0)):
+    """Mask -> smooth outlines [[[x, y], ...], ...] (outer edges only), about one point per spacing_cm of edge."""
+    m = (np.asarray(m) > 0).astype(np.uint8)
+    if not m.any():
+        return []
+    pad = int(max(3, 3 * smooth_cm * ppc))
+    mm = cv2.copyMakeBorder(m, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0).astype(np.float32)
+    sg = max(0.6, smooth_cm * ppc)
+    mm = cv2.GaussianBlur(mm, (0, 0), sg) > 0.5
+    cs, _ = cv2.findContours(mm.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    out = []
+    eps, step = max(0.7, 0.012 * ppc), max(3.0, spacing_cm * ppc)
+    for c in cs:
+        if cv2.contourArea(c) < min_cm2 * ppc * ppc:
+            continue
+        a = cv2.approxPolyDP(c, eps, True).reshape(-1, 2).astype(float)
+        if len(a) < 3:
+            continue
+        pts = []
+        for i in range(len(a)):
+            p0, p1 = a[i], a[(i + 1) % len(a)]
+            k = max(1, int(math.ceil(np.linalg.norm(p1 - p0) / step)))
+            for t in range(k):
+                pts.append(p0 + (p1 - p0) * t / k)
+        pts = np.array(pts) - pad + np.array(offset, float)
+        out.append([[round(float(x), 1), round(float(y), 1)] for x, y in pts])
+    out.sort(key=lambda q: -abs(cv2.contourArea(np.array(q, np.float32))))
+    return out
+
+
+def polys_mask(polys, shape, offset=(0, 0)):
+    """Union of filled outlines (full-image coordinates) in a box of `shape` at `offset`."""
+    m = np.zeros(shape[:2], np.uint8)
+    for q in polys or []:
+        if len(q) >= 3:
+            a = np.round((np.array(q, float) - np.array(offset, float)) * 8).astype(np.int32)
+            cv2.fillPoly(m, [a], 1, cv2.LINE_8, 3)              # 1/8 px precision
+    return m
+
+
+def auto_outlines(leaf, les, cls, ppc, offset=(0, 0)):
+    """Outlines of the parts from the automatic masks of one leaf (in a box at `offset`)."""
+    leaf = leaf > 0
+    les = (les > 0) & leaf
+    nec = ((cls == CLASS['necrotic']) & les).astype(np.uint8)
+    nec = cv2.morphologyEx(nec, cv2.MORPH_OPEN, disk(max(1, 0.04 * ppc)))
+    chl = ((cls == CLASS['chlorotic']) & leaf & ~les).astype(np.uint8)
+    chl = cv2.morphologyEx(chl, cv2.MORPH_CLOSE, disk(max(1, 0.05 * ppc)))
+    chl = cv2.morphologyEx(chl, cv2.MORPH_OPEN, disk(max(1, 0.04 * ppc)))
+    # a halo touching the lesion: draw it around the lesion (the lesion is taken out again when measuring)
+    halo = chl | (les.astype(np.uint8) & cv2.dilate(chl, disk(max(1, 0.1 * ppc))))
+    halo = fill_holes(halo) if chl.any() else halo
+    return dict(leaf=mask_polys(leaf, ppc, 0.03, 0.05, 0.12, offset),
+                lesion=mask_polys(les, ppc, 0.04, 0.005, 0.08, offset),
+                necrotic=mask_polys(nec, ppc, 0.04, 0.02, 0.08, offset),
+                chlorotic=mask_polys(halo, ppc, 0.05, 0.05, 0.1, offset) if chl.sum() > 0.05 * ppc * ppc else [])
+
+
+def parts_masks(outl, shape, offset=(0, 0), cls_auto=None):
+    """Outlines -> (leaf, lesion, class map) in a box of `shape` at `offset`. Mycelium, plug and glare pixels of
+    the automatic class map are kept where they fall inside the new parts."""
+    leaf = polys_mask(outl.get('leaf'), shape, offset)
+    les = polys_mask(outl.get('lesion'), shape, offset) & leaf
+    nec = polys_mask(outl.get('necrotic'), shape, offset) & les
+    chl = polys_mask(outl.get('chlorotic'), shape, offset) & leaf & (1 - les)
+    cls = np.where(leaf > 0, CLASS['healthy'], CLASS['background']).astype(np.uint8)
+    cls[les > 0] = CLASS['soaked']
+    cls[nec > 0] = CLASS['necrotic']
+    if cls_auto is not None and cls_auto.shape == cls.shape:
+        for k in ('white', 'plug'):
+            cls[(les > 0) & (cls_auto == CLASS[k])] = CLASS[k]
+        cls[(leaf > 0) & (les == 0) & (cls_auto == CLASS['glare'])] = CLASS['glare']
+    cls[chl > 0] = CLASS['chlorotic']
+    return leaf, les, cls
+
+
+def outline_box(outl, pad=4, shape=None):
+    pts = [p for k in PARTS for q in (outl.get(k) or []) for p in q]
+    if not pts:
+        return None
+    a = np.array(pts)
+    x0, y0 = np.floor(a.min(0)).astype(int) - pad
+    x1, y1 = np.ceil(a.max(0)).astype(int) + pad
+    x0, y0 = max(0, x0), max(0, y0)
+    if shape is not None:
+        x1, y1 = min(shape[1], x1), min(shape[0], y1)
+    return int(x0), int(y0), int(x1 - x0), int(y1 - y0)
 
 
 # ---------------------------------------------------------------- drawing

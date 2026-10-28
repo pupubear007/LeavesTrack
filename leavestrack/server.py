@@ -442,6 +442,92 @@ def api_photo_mask(p_id, stem):
     return jsonify(ok=True, n=n, view=p.view(stem))
 
 
+def _clean_polys(v):
+    out = []
+    for q in v or []:
+        q = [[round(float(a), 1), round(float(b), 1)] for a, b in q]
+        if len(q) >= 3:
+            out.append(q)
+    return out
+
+
+@app.get('/api/p/<p_id>/photo/<stem>/parts')
+def api_parts(p_id, stem):
+    """Editable outlines of every leaf in the photo: leaf, lesion, necrotic, chlorotic (working-image pixels)."""
+    p = project(p_id)
+    rec = p.record(stem)
+    if not rec or rec.get('status') != 'ok':
+        abort(404)
+    v = p.view(stem, detail=True)
+    cl = p.corrections().get(stem, {}).get('leaves') or {}
+    leaves_m, cls_m = p.masks(stem)
+    out = []
+    for l in v['leaves']:
+        e = cl.get(str(l['n']), {})
+        outl, _ = p.outlines(stem, rec, e, l['n'], leaves_m, cls_m)
+        out.append(dict(n=l['n'], outlines=outl, edited=sorted((e.get('outlines') or {}).keys()), plug=l['plug'],
+                        excluded=l['excluded'], container=l['container'], sample_id=l['sample_id'], dish=l['dish']))
+    return jsonify(work=rec['work_size'], ppc=rec['px_per_cm'], leaves=out,
+                   dishes=[dict(xy=c['xy'], r=c.get('r_px')) for c in rec.get('containers', []) if c.get('kind') == 'dish'])
+
+
+@app.post('/api/p/<p_id>/photo/<stem>/parts')
+def api_parts_save(p_id, stem):
+    """{leaves: {n: {kind: [polygons] or null (= automatic)}}, new: [{container, outlines}]} -> saved (undoable)."""
+    p = project(p_id)
+    rec = p.record(stem)
+    if rec is None:
+        abort(404)
+    d = request.json or {}
+    cl = p.corrections().get(stem, {}).get('leaves') or {}
+    leaves = {}
+    for n, kinds in (d.get('leaves') or {}).items():
+        cur = dict((cl.get(str(n)) or {}).get('outlines') or {})
+        for k, polys in kinds.items():
+            if k not in E.LS.PARTS:
+                continue
+            if polys is None:
+                cur.pop(k, None)
+            else:
+                cur[k] = _clean_polys(polys)
+        if int(n) >= 1000 and not cur.get('leaf'):
+            leaves[str(n)] = {'outlines': None, 'container': None, 'position': None, 'leaf_mask': None,
+                              'lesion_mask': None, 'values': None, 'excluded': None}
+            continue
+        leaves[str(n)] = {'outlines': cur or None}
+    used = [int(k) for k in cl] + [999]
+    nxt = max(x for x in used if x >= 999) + 1
+    for nl in d.get('new') or []:
+        o = {k: _clean_polys(v) for k, v in (nl.get('outlines') or {}).items() if k in E.LS.PARTS}
+        if o.get('leaf'):
+            leaves[str(nxt)] = dict(outlines=o, container=int(nl.get('container', 0)), position=str(nl.get('position') or '') or None)
+            nxt += 1
+    if leaves:
+        p.set_correction(stem, leaves=leaves)
+    return jsonify(ok=True, view=p.view(stem))
+
+
+@app.post('/api/p/<p_id>/photo/<stem>/parts_preview')
+def api_parts_preview(p_id, stem):
+    """{outlines} of one leaf -> its traits (not saved), for live numbers while editing."""
+    p = project(p_id)
+    rec = p.record(stem)
+    if rec is None:
+        abort(404)
+    d = request.json or {}
+    outl = {k: _clean_polys(v) for k, v in (d.get('outlines') or {}).items() if k in E.LS.PARTS}
+    W, H = rec['work_size']
+    box = E.LS.outline_box(outl, 4, (H, W))
+    if not box or not outl.get('leaf'):
+        return jsonify(traits={})
+    x, y, w, h = box
+    _, cls_m = p.masks(stem)
+    lf, les, cls = E.LS.parts_masks(outl, (h, w), (x, y), cls_m[y:y + h, x:x + w] if cls_m is not None else None)
+    plug = d.get('plug')
+    pl = (plug[0] - x, plug[1] - y, plug[2]) if plug else None
+    return jsonify(traits=E.LS.traits(lf, les, cls, rec['px_per_cm'], pl))
+
+
 @app.post('/api/p/<p_id>/photo/<stem>/undo')
 def api_photo_undo(p_id, stem):
     return jsonify(ok=project(p_id).undo_save(stem))
@@ -527,6 +613,7 @@ def api_labelrows(p_id):
     p = project(p_id)
     info, runs = p.runs()
     cors = p.corrections()
+    auto = p.dish_auto()
     out = []
     for r in runs:
         for st in r:
@@ -544,9 +631,13 @@ def api_labelrows(p_id):
                                 role=info[st]['role'], has_label=info[st]['has_label'], has_crop=bool(d['label_crop']),
                                 label_name=f"{st}_{d['k']}", value=d['sample_id'] or d['dish'],
                                 guess=d['guess_sample'] or d['guess'], conf=d['conf'], state=state, own=bool(own),
-                                n_leaves=d['n_leaves']))
+                                n_leaves=d['n_leaves'], turn=(auto.get(f"{st}#{d['k']}") or {}).get('turn', 0),
+                                read=(auto.get(f"{st}#{d['k']}") or {}).get('raw', '')))
     dishes = [dict(dish=r['dish'], sample_id=r['sample_id']) for r in p.samplemap() if r['leaf_position'] in ('1', '')]
-    return jsonify(rows=out, dishes=dishes)
+    if not dishes:                                   # no sample map: the IDs read or typed so far
+        ids = sorted({x for o in out for x in (o['value'], o['guess']) if x and not str(x).isdigit()})
+        dishes = [dict(dish=x, sample_id=x) for x in ids]
+    return jsonify(rows=out, dishes=dishes, has_map=bool(p.samplemap()))
 
 
 @app.post('/api/p/<p_id>/cards')
@@ -621,6 +712,15 @@ def img(p_id, kind, stem):
             if len(_QC) > 64:
                 _QC.pop(next(iter(_QC)))
         return send_file(io.BytesIO(hit[1]), mimetype='image/jpeg', max_age=0)
+    if kind == 'tint':                                     # pixel colours (automatic classes, edits applied), RGBA
+        key = (stem, 'tint', w, E._mtime(p.path / 'corrections.json'), E._mtime(p.cache_file(stem)))
+        hit = _QC.get(str(p.path) + stem + '#tint')
+        if not hit or hit[0] != key:
+            im = E.tint_png(p, stem, width=w or 1400)
+            if im is None:
+                abort(404)
+            hit = _QC[str(p.path) + stem + '#tint'] = (key, im)
+        return send_file(io.BytesIO(hit[1]), mimetype='image/png', max_age=0)
     if kind == 'label':                                    # stem = <photo>_<k>
         f = p.path / 'labels' / f'{stem}.jpg'
     else:

@@ -198,6 +198,27 @@ def convert(src):
     return rows, how, warn + check(rows)
 
 
+def from_id(sid, inoculation_time=''):
+    """A sample known only from its label ('Gm NC-1', 'Ha 1980-2', 'MNSS6-8') -> one uniform row."""
+    sid = str(sid or '').strip()
+    host = ''
+    m = re.match(r'([A-Z][a-z])\s+(.+)$', sid)
+    if m:
+        host, rest = m.group(1), m.group(2)
+    else:
+        rest = sid
+    mock = bool(MOCK.search(rest))
+    r = dict(dish=sid, sample_id=sid, host=host, genotype='', isolate='', treatment='mock' if mock else 'inoculated',
+             replicate='', inoculation_time=inoculation_time, leaf_position='1', notes='from the label (no sample map)')
+    m = re.fullmatch(r'(.+?)[-_. ]+(\d+)', rest)
+    if m:
+        r['replicate'] = m.group(2)
+        r['isolate'] = '-' if mock else m.group(1).strip()
+    elif mock:
+        r['isolate'] = '-'
+    return r
+
+
 def check(rows):
     """Problems a person should look at (they do not stop the conversion)."""
     w = []

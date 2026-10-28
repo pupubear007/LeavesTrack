@@ -70,18 +70,33 @@ Other headers are recognised too (`Label`, `Plate`, `Cultivar`, `Rep`, `Inoculat
      closed dish with its label (lid on), then the open dish (lid off).
      - In a pair, the label photo only gives the sample ID; the open-dish photo is measured. A single lid-on photo
        with its label is measured as it is.
-     - Handwritten labels are read with Apple's reader. Confirm a card with Enter, or type the sample ID.
+     - **Read labels** reads handwritten labels with Apple's text recognition, in any direction (the label is turned
+       upright on the card). Without a sample map, the sample ID is taken from what is written, e.g. `Gm NC-1`,
+       `MNSS6-8` or `1980-2`; the host, isolate, replicate and mock / inoculated follow from it. Each card shows
+       what was read.
+     - Confirm a card with Enter, or type the sample ID. **✓ Confirm all read ≥ 80 %** confirms every clear read at
+       once.
      - Like SoyPheno: **not this sample** and **new sample from here** fix a card, **drag a photo onto another
        card** to give it that card's sample, and **↻** turns photos (also in the zoom view).
      - A photo's role can be changed on its page ("This photo only shows the label").
-   - **Photos & review:** see the outlines on each photo, override a value, exclude a leaf or photo, **Measure by
-     hand** (length, angle, set scale). Use **Undo last save** or **Reset to automatic** to go back.
-   - **Redraw outline**, for a leaf or its lesion:
-     - Polygon + / − and Brush + / − for larger changes.
-     - **✥ Points** to edit the edge itself. Click a point, shift-click or drag a box to select several, then drag
-       them to move them all; arrow keys nudge.
-     - Double-click the edge to add a point; Delete removes the selected points.
-     - Area, length and width update live while you move points.
+   - **Photos & review:** the photo with the outlines of every part of the leaf, the values, and the editor.
+     - **Show:** turn each part on or off: leaf, lesion, necrotic, water-soaked, chlorotic, the pixel colours, the
+       plug and the dish. **Photo only** (<kbd>H</kbd>) hides everything; <kbd>C</kbd> turns the colours off and on;
+       the slider sets how strong they are.
+     - **Edit** one part at a time (<kbd>1</kbd> leaf, <kbd>2</kbd> lesion, <kbd>3</kbd> necrotic,
+       <kbd>4</kbd> chlorotic):
+       - **✋ Edge** (<kbd>E</kbd>): drag a point; its neighbours follow (**reach**). Drag on the line to pull it
+         from there. Shift + drag a box selects many points; drag one of them to move them all, arrow keys nudge,
+         Delete removes.
+       - **◯ Push** (<kbd>B</kbd>): push the edge with a circle; <kbd>[</kbd> <kbd>]</kbd> change its size.
+       - **✏️ Redraw** (<kbd>D</kbd>): start on the line, draw the right edge, end on the line. A closed loop away
+         from the line adds an area.
+       - **+ Area** / **− Area** (<kbd>A</kbd> / <kbd>X</kbd>): add a new area by clicking its corners, or remove one.
+     - The numbers update while you edit. **Save outlines** (<kbd>⌘S</kbd>) recalculates the values; **Automatic**
+       goes back to the app's outline for that part.
+     - The water-soaked part is the lesion minus the necrotic part. Chlorosis counts only outside the lesion.
+     - Override a value, exclude a leaf or photo, or use **📏 Measure** (length, angle, set scale). **Undo last save**
+       and **Reset to automatic** go back.
 5. **Export combined summary**: `analysis/summary/leavestrack_summary.xlsx` has these sheets:
    - leaves × time points
    - per-leaf growth and AUDPC
@@ -106,6 +121,9 @@ Corrections are kept apart from the automatic results, so re-measuring never los
 - **Lesion.** Necrotic plus water-soaked tissue joined to the plug (the clear agar plug is found as a round, pale
   disc), with mycelium on it. The plug counts once the lesion surrounds it. Discoloured patches away from the plug are
   reported separately and flagged when large.
+- **Outlines.** Each part (leaf, lesion, necrotic, chlorotic) becomes a smooth outline with a point about every
+  millimetre. The values are always calculated from these outlines, so an edited edge changes the numbers in the same
+  way. Thin strips along the dish wall are not counted as leaf.
 
 Tested on synthetic photos with known answers: leaf area within 0.8 %, lesion area within 0.26 cm². Tuned on the lab's
 2025 soybean and sunflower photos. See the validation plan for the comparison with hand measurement.

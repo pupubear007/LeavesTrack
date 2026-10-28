@@ -141,7 +141,8 @@ def text_emissions(texts, cand):
     """texts: [(text, confidence 0-1)] -> {plot: log-score} or None.
     Exact match of a plot (or plot id such as 101-22) scores log(confidence); each wrong / missing digit costs 2."""
     best = {}
-    for text, conf in texts:
+    for tt in texts:
+        text, conf = tt[0], tt[1]
         t, ta = normalise(text), norm_id(text)
         if not t and not ta:
             continue
@@ -175,6 +176,66 @@ def text_emissions(texts, cand):
     return best or None
 
 
+# --------------------------------------------------------------------------- free reading (no sample map)
+# Labels such as "Gm / NC-1 / 20250501 HW", "Ha 1980-2", "WI47-1 5.22.25 Rao": a host on its own line, then the
+# sample ID (isolate or NC, a separator, the replicate); dates and initials are ignored.
+HOST_LOOK = {'6M': 'GM', 'GN': 'GM', 'CM': 'GM', 'GRN': 'GM', 'HQ': 'HA', 'HO': 'HA', 'H4': 'HA', 'HG': 'HA'}
+ID_RE = re.compile(r'(?<![A-Z0-9])([A-Z]{1,6}[0-9]{0,4}|[0-9]{3,5})(\s*[-_.~\u2013\u2014]\s*| )([0-9OIL|]{1,3})(?![0-9A-Z])')
+DATE_LIKE = re.compile(r'^(\d{8}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})$')
+
+
+TURN = {1: 0, 3: 180, 6: 90, 8: 270}      # degrees (clockwise) that make the writing upright on screen
+
+
+def _digits(t):
+    return t.translate(str.maketrans({'O': '0', 'I': '1', 'L': '1', '|': '1'}))
+
+
+def parse_label(texts, hosts=('Gm', 'Ha')):
+    """texts: [(text, confidence) or (text, confidence, orientation)] -> (sample ID such as 'Gm NC-1', score 0-1,
+    host, orientation) or ('', 0, '', 0) when nothing like an ID was read. Reads of the same orientation are
+    combined. Orientation: macOS CGImagePropertyOrientation (1 upright, 3 upside down, 6 / 8 turned)."""
+    hosts = [h for h in hosts if h]
+    hmap = {h.upper(): h for h in hosts}
+    groups = {}
+    for t in texts:
+        groups.setdefault(t[2] if len(t) > 2 else 0, []).append((str(t[0]), float(t[1])))
+    best = ('', 0.0, '', 0)
+    for orient, lines in groups.items():
+        host, hconf = '', 0.0
+        for text, conf in lines:
+            for w in re.findall(r'[A-Za-z0-9]+', text):
+                W = HOST_LOOK.get(w.upper(), w.upper())
+                if W in hmap and conf > hconf:
+                    host, hconf = hmap[W], conf
+        for text, conf in lines:
+            T0 = re.sub(r'\s+', ' ', text.upper()).strip()
+            # 'MN SS6_9': letters split by a space inside an isolate name are joined again (not after a host: 'GM NC-1')
+            T1 = re.sub(r'\b([A-Z]+) (?=[A-Z]+[0-9]*[-_.~])',
+                        lambda m: m.group(0) if HOST_LOOK.get(m.group(1), m.group(1)) in hmap else m.group(1), T0)
+            for T in dict.fromkeys((T1, T0)):
+                for m in ID_RE.finditer(T):
+                    got = _score_id(m, conf, host, hconf, hmap)
+                    if got and got[1] > best[1]:
+                        best = got + (orient,)
+    return best
+
+
+def _score_id(m, conf, host, hconf, hmap):
+    stem, rep = m.group(1), _digits(m.group(3))
+    real = re.search(r'[0-9]', m.group(3)) or (m.group(2).strip() and len(m.group(3)) <= 2)   # 'NC_lO' = NC-10
+    if not rep.isdigit() or not real or DATE_LIKE.match(m.group(0).replace(' ', '')):
+        return None
+    if stem.upper() in hmap or (stem.isdigit() and len(stem) == 4 and stem.startswith('20') and len(rep) == 2):
+        return None                                        # "Gm 1" or a year
+    sc = conf * (1.0 if any(c.isalpha() for c in stem) or len(stem) >= 4 else 0.8) * (0.8 if not m.group(2).strip() else 1.0)
+    if host:
+        sc = min(1.0, sc + 0.1 * hconf)
+    sid = f'{stem}-{int(rep)}'
+    return (f'{host} {sid}' if host else sid), round(sc, 3), host
+
+
+
 def apple_available():
     try:
         import Vision  # noqa: F401  (pyobjc-framework-Vision, macOS only)
@@ -200,7 +261,7 @@ def apple_texts(path):
             continue
         for obs in (req.results() or []):
             for c in obs.topCandidates_(3):
-                out.append((str(c.string()), float(c.confidence())))
+                out.append((str(c.string()), float(c.confidence()), orient))
     return out
 
 
@@ -260,22 +321,45 @@ def default_reader():
     return next(iter(av), None)
 
 
-def read_one(path, reader, cand):
-    """One label crop -> ({plot: log-score} or None, text read)."""
+def read_texts(path, reader, valid=()):
+    """All text read from one label crop -> [(text, confidence[, orientation])]."""
     if not reader or path is None or not Path(path).exists():
-        return None, ''
+        return []
     if reader == 'apple':
-        texts = apple_texts(path)
-    elif reader.startswith('ollama:'):
-        texts = ollama_texts(path, reader.split(':', 1)[1], sorted((k.lstrip('#') for k in cand), key=lambda x: (len(x), x)))
-    else:
-        return None, ''
-    e = text_emissions(texts, cand)
+        return apple_texts(path)
+    if reader.startswith('ollama:'):
+        return ollama_texts(path, reader.split(':', 1)[1], list(valid))
+    return []
+
+
+def read_one(path, reader, cand):
+    """One label crop -> ({plot: log-score} or None, text read, all texts)."""
+    texts = read_texts(path, reader, sorted((k.lstrip('#') for k in cand), key=lambda x: (len(x), x)))
+    e = text_emissions(texts, cand) if cand else None
     shown = max(texts, key=lambda t: t[1])[0] if texts else ''
-    return e, shown
+    return e, shown, texts
 
 
-def read_all(crops, plot_key_rows, reader=None, progress=None, markers=None, p_stay=0.15):
+def read_free(crops, reader=None, progress=None, hosts=('Gm', 'Ha')):
+    """No sample map: each label is read on its own and its sample ID taken from the text (always checked)."""
+    reader = reader or default_reader()
+    out = {}
+    for i, (name, path) in enumerate(crops):
+        try:
+            texts = read_texts(path, reader)
+            sid, sc, _, orient = parse_label(texts, hosts)
+            raw = ' / '.join(dict.fromkeys(t[0] for t in sorted(texts, key=lambda t: -t[1])[:4]))
+        except Exception as ex:
+            sid, sc, raw, orient = '', 0.0, f'error: {ex}', 0
+        if sid:
+            out[name] = dict(plot=sid, conf=sc, raw=raw[:60], own=True, auto=False, reader=reader, free=True,
+                             turn=TURN.get(orient, 0))
+        if progress:
+            progress(i + 1, len(crops))
+    return out
+
+
+def read_all(crops, plot_key_rows, reader=None, progress=None, markers=None, p_stay=0.15, hosts=('Gm', 'Ha')):
     """crops: list of (name, path or None) in photo order -> {name: dict(plot, conf, raw, own, auto)}.
 
     plot: smoothed over the photo order when this photo's own label supports it; otherwise the plot of the
@@ -286,8 +370,8 @@ def read_all(crops, plot_key_rows, reader=None, progress=None, markers=None, p_s
     plots = sorted(set(cand.values()), key=int)
     nb = {p: {str(int(p) + 1), str(int(p) - 1)} & set(plots) for p in plots}      # dishes photographed in order
     if not plots:
-        return {}
-    emis, names, texts, by_marker, notes = [], [], [], {}, {}
+        return read_free(crops, reader, progress, hosts)
+    emis, names, texts, by_marker, notes, frees = [], [], [], {}, {}, {}
     valid = set(plots)
     for i, (name, path) in enumerate(crops):
         ok = [str(m) for m in markers.get(name, []) if str(m) in valid]
@@ -300,7 +384,8 @@ def read_all(crops, plot_key_rows, reader=None, progress=None, markers=None, p_s
             elif markers.get(name):
                 notes[name] = 'marker not in the plot map: ' + ', '.join(map(str, markers[name]))
             try:
-                e, txt = read_one(path, reader, cand)
+                e, txt, alltx = read_one(path, reader, cand)
+                frees[name] = parse_label(alltx, hosts)
             except Exception as ex:                   # one bad crop never stops the run
                 e, txt = None, f'error: {ex}'
         emis.append(e); names.append(name); texts.append(txt)
@@ -317,6 +402,12 @@ def read_all(crops, plot_key_rows, reader=None, progress=None, markers=None, p_s
             out[name] = dict(plot=by_marker[name], conf=1.0, raw=txt, own=True, auto=True, reader='marker')
             continue
         own = own_flags[k]
+        fr = frees.get(name)
+        if not own and fr and fr[0] and fr[1] >= 0.5 and not (e and max(e.values()) > -2):
+            # clearly written but not in the sample map: show what is written (a person checks it)
+            out[name] = dict(plot=fr[0], conf=fr[1], raw=str(txt)[:40], own=True, auto=False, reader=reader,
+                             free=True, note='not in the sample map', turn=TURN.get(fr[3], 0))
+            continue
         if not own:
             # no clear read of its own: the plot of the last photo before it whose own label was read
             # (the first photos of a folder take the next one); always checked by a person
@@ -324,7 +415,8 @@ def read_all(crops, plot_key_rows, reader=None, progress=None, markers=None, p_s
             nxt = next((own_plot[i] for i in range(k + 1, len(names)) if own_plot[i]), None)
             p, c = (prev or nxt or pf), min(c, 0.5)
         out[name] = dict(plot=p, conf=round(float(c), 3), raw=str(txt)[:40], own=bool(own),
-                         auto=bool(own and c >= AUTO_MIN), reader=reader, note=notes.get(name, ''))
+                         auto=bool(own and c >= AUTO_MIN), reader=reader, note=notes.get(name, ''),
+                         turn=TURN.get(fr[3], 0) if fr and fr[0] else 0)
     return out
 
 

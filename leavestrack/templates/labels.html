@@ -18,6 +18,7 @@ the second half of a card is another dish, click <b>new sample from here</b> und
     <label class="hint" title="make the photos on this page bigger or smaller">photo size <input type="range" id="thsize" min="120" max="420" step="10" oninput="setThumb(this.value)" style="width:110px;vertical-align:middle"></label>
     <select id="reader" title="how handwritten labels are read" style="max-width:300px"></select>
     <button id="detect">Read labels</button>
+    <button id="okall" title="confirm every card whose label was read at this level or better (you can still change any card later)">✓ Confirm all read ≥ <select id="okmin"><option value="0.9">90 %</option><option value="0.8" selected>80 %</option><option value="0.6">60 %</option></select></button>
   </span>
 </div>
 <div class="row" style="justify-content:space-between;margin:-4px 0 10px">
@@ -83,6 +84,7 @@ function draw() {
         ${k > 0 && !perPhoto ? `<br><a href="#" class="hint" onclick="split('${v.item}');return false" title="this and the following photos are another dish">new sample from here</a>` : ''}</div>`).join('');
     return `<div class="run ${r.state}${r.pulled ? ' pulled' : ''}" data-i="${i}"><div class="runhead"><b>${r.pulled ? 'taken out: ' : ''}${r.items.length} photo${r.items.length > 1 ? 's' : ''}</b>
         <span class="hint">${a}${r.items.length > 1 ? ' – ' + b : ''}</span> ${tag(r.state, r.items[0])}
+        ${r.items[0].read && r.state !== 'checked' ? `<span class="hint" title="text the reader saw">read: “${r.items[0].read.replace(/[<>&"]/g, '')}”</span>` : ''}
         <button class="rotbtn" onclick="rotRun(${i})" title="turn the photos in this card a quarter turn">↻</button>
         <input type="text" list="dishlist" data-i="${i}" value="${r.value}" placeholder="sample ID" class="${r.state === 'checked' || r.state === 'marker' ? 'done' : r.state === 'check' ? 'sugg' : ''}">
         <button class="primary" onclick="confirmRun(${i})" title="this sample is right for every photo in this card (Enter)">${r.state === 'checked' ? '✓ Confirmed' : '✓ Confirm'}</button></div>
@@ -125,14 +127,15 @@ document.addEventListener('dragover', e => {
 const ROTKEY = 'lt_rot_' + P;
 let ROT = { per: {} };
 try { ROT = Object.assign(ROT, JSON.parse(localStorage.getItem(ROTKEY) || '{}')); } catch (e) {}
-const rotOf = stem => (ROT.per[stem] || 0) % 360;
+const TURN = {};      // turn that makes the writing upright, from the label reader
+const rotOf = stem => ((stem in ROT.per ? ROT.per[stem] : TURN[stem]) || 0) % 360;
 const rotCss = stem => { const d = rotOf(stem); return d ? `transform:rotate(${d}deg)${d % 180 ? ' scale(.8)' : ''}` : ''; };
 function rotSave() {
   try { localStorage.setItem(ROTKEY, JSON.stringify(ROT)); } catch (e) {}
   $$('#labs img[data-rs]').forEach(im => im.setAttribute('style', rotCss(im.dataset.rs)));
 }
-function rotRun(i) { runs[i].items.forEach(v => ROT.per[v.stem] = ((ROT.per[v.stem] || 0) + 90) % 360); rotSave(); }
-function rotOne(stem) { ROT.per[stem] = ((ROT.per[stem] || 0) + 90) % 360; rotSave(); }
+function rotRun(i) { runs[i].items.forEach(v => ROT.per[v.stem] = (rotOf(v.stem) + 90) % 360); rotSave(); }
+function rotOne(stem) { ROT.per[stem] = (rotOf(stem) + 90) % 360; rotSave(); }
 async function confirmRun(i) {
   const inp = $(`#labs .runhead input[data-i="${i}"]`), value = inp.value.trim();
   if (!value) { inp.focus(); inp.placeholder = 'type the sample ID'; return; }
@@ -198,6 +201,7 @@ function count() {
 async function reload() {
   const j = await api(`/api/p/${P}/labelrows`);
   rows = j.rows;
+  rows.forEach(v => { if (v.turn && v.has_crop && !(v.stem in TURN)) TURN[v.stem] = v.turn; });
   $('#dishlist').innerHTML = j.dishes.map(d => `<option value="${d.sample_id}" label="dish ${d.dish}">`).join('');
   draw();
 }
@@ -221,6 +225,15 @@ async function poll() {
 $$('#filters button[data-f]').forEach(b => b.onclick = () => { filt = b.dataset.f; $$('#filters button[data-f]').forEach(x => x.classList.toggle('on', x === b)); draw(); });
 $('#photoview').onclick = e => { perPhoto = !perPhoto; e.target.classList.toggle('on', perPhoto); draw(); };
 $('#detect').onclick = detect;
+$('#okmin').onclick = e => e.stopPropagation();
+$('#okall').onclick = async () => {
+  const min = +$('#okmin').value;
+  const cards = runs.filter(r => r.state === 'check' && r.value && r.items.some(v => v.guess && +v.conf >= min))
+    .map(r => ({ items: r.items.map(v => v.item), value: r.value }));
+  if (!cards.length) { show($('#busy'), `No card read at ${Math.round(100 * min)} % or better is waiting.`); return; }
+  if (!confirm(`Confirm ${cards.length} cards whose label was read at ${Math.round(100 * min)} % or better?`)) return;
+  await api(`/api/p/${P}/cards`, { cards }); show($('#busy'), `${cards.length} cards confirmed.`); await reload();
+};
 document.addEventListener('keydown', e => {
   if ($('#lb').style.display !== 'flex') return;
   if (e.key === 'Escape') zvClose();

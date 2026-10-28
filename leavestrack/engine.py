@@ -300,10 +300,21 @@ class Project:
         return v
 
     def sample(self, dish, position):
-        for r in self.samplemap():
+        rows = self.samplemap()
+        for r in rows:
             if r['dish'] == str(dish) and r['leaf_position'] == str(position):
                 return r
+        d = str(dish or '').strip()
+        if d and not d.isdigit() and re.search(r'[-_. ]\d+$', d):
+            return SM.from_id(d)                    # no sample map (or not in it): what the label says
         return {}
+
+    def hosts(self):
+        """Host abbreviations to look for on labels: from the sample map, else from the folder names (Ha_n_Gm)."""
+        hs = [r['host'] for r in self.samplemap() if r.get('host')]
+        names = ' '.join([str(self.cfg.get('workspace', '')), self.path.name] + [str(f) for f in self.cfg.get('photo_folders', [])])
+        hs += re.findall(r'(?<![A-Za-z])([A-Z][a-z])(?![A-Za-z])', names)
+        return tuple(dict.fromkeys(hs + ['Gm', 'Ha']))
 
     # ---- corrections (kept separately so re-measuring never loses them)
     def corrections(self):
@@ -465,8 +476,6 @@ class Project:
         import labelread
         rows = [dict(plot=r['dish'], plot_id=r['sample_id'], range='', column='') for r in self.samplemap()
                 if r['dish'].isdigit() and r['leaf_position'] in ('1', '')]
-        if not rows:
-            raise RuntimeError('no sample map with dish numbers, so dish numbers cannot be checked')
         crops, markers = [], {}
         info, runs = self.runs()
         for r in runs:
@@ -482,7 +491,9 @@ class Project:
         reader = reader or self.cfg.get('dish_reader') or labelread.default_reader()
         if reader not in labelread.available_readers():
             reader = labelread.default_reader()
-        out = labelread.read_all(crops, rows, reader=reader, progress=progress, markers=markers)
+        if not reader and not markers:
+            raise RuntimeError('no label reader on this computer (Apple text recognition needs macOS); type the sample IDs')
+        out = labelread.read_all(crops, rows, reader=reader, progress=progress, markers=markers, hosts=self.hosts())
         write_json(self.path / 'dish_auto.json', out)
         return out
 
@@ -490,9 +501,41 @@ class Project:
     def masks(self, stem):
         return (load_mask(self.path / 'masks' / f'{stem}_leaves.png'), load_mask(self.path / 'masks' / f'{stem}_class.png'))
 
+    def outlines(self, stem, rec, cor_leaf, n, leaves_m=None, cls_m=None):
+        """Outlines of the parts of leaf n (leaf, lesion, necrotic, chlorotic; full working-image coordinates) with
+        the edited ones applied -> (outlines, automatic outlines)."""
+        lf = next((l for l in rec.get('leaves', []) if int(l['n']) == int(n)), None)
+        auto = (lf or {}).get('outlines')
+        if auto is None:                                  # measured before outlines existed, or drawn by hand
+            e0 = {k: v for k, v in (cor_leaf or {}).items() if k != 'outlines'}
+            got = self._mask_leaf(stem, rec, e0, int(n), leaves_m, cls_m)
+            auto = LS.auto_outlines(got[0], got[1], got[2], rec['px_per_cm'], got[3]) if got else {k: [] for k in LS.PARTS}
+        out = dict(auto)
+        for k, v in ((cor_leaf or {}).get('outlines') or {}).items():
+            if k in LS.PARTS:
+                out[k] = v
+        return out, auto
+
     def leaf_masks(self, stem, rec, cor_leaf, n, leaves_m=None, cls_m=None):
-        """(leaf mask, lesion mask, class map) of leaf n with redrawn outlines applied, cropped to a box.
+        """(leaf mask, lesion mask, class map) of leaf n with edited outlines applied, cropped to a box.
         Returns (leaf, lesion, cls, (x, y)) or None."""
+        if (cor_leaf or {}).get('outlines'):
+            if leaves_m is None:
+                leaves_m, cls_m = self.masks(stem)
+            outl, _ = self.outlines(stem, rec, cor_leaf, n, leaves_m, cls_m)
+            W, H = rec['work_size']
+            box = LS.outline_box(outl, 4, (H, W))
+            if not box or not outl.get('leaf'):
+                return None
+            x, y, w, h = box
+            ca = cls_m[y:y + h, x:x + w] if cls_m is not None else None
+            lf, les, cls = LS.parts_masks(outl, (h, w), (x, y), ca)
+            if not lf.any():
+                return None
+            return lf, les, cls, (x, y)
+        return self._mask_leaf(stem, rec, cor_leaf, n, leaves_m, cls_m)
+
+    def _mask_leaf(self, stem, rec, cor_leaf, n, leaves_m=None, cls_m=None):
         if leaves_m is None:
             leaves_m, cls_m = self.masks(stem)
         lf_file = cor_leaf.get('leaf_mask'); le_file = cor_leaf.get('lesion_mask')
@@ -619,19 +662,19 @@ class Project:
                                     conf=au.get('conf', ''), n_leaves=c.get('n_leaves', 0), xy=c['xy'], r_px=c.get('r_px'),
                                     label_crop=c.get('label_crop', ''), markers=c.get('markers', [])))
         cl = cor.get('leaves') or {}
-        need_masks = detail or any(('leaf_mask' in e or 'lesion_mask' in e) for e in cl.values())
+        need_masks = detail or any(('leaf_mask' in e or 'lesion_mask' in e or 'outlines' in e) for e in cl.values())
         leaves_m = cls_m = None
         if need_masks:
             leaves_m, cls_m = self.masks(stem)
         rows = [dict(lf) for lf in rec.get('leaves', [])]
         for n, e in cl.items():                              # leaves drawn by hand
-            if int(n) >= 1000 and e.get('leaf_mask'):
+            if int(n) >= 1000 and (e.get('leaf_mask') or (e.get('outlines') or {}).get('leaf')):
                 rows.append(dict(n=int(n), container=e.get('container', 0), position=e.get('position', ''), traits={},
                                  plug=None, flags=['drawn by hand'], centroid=e.get('centroid', [0, 0])))
         for lf in rows:
             n = int(lf['n']); e = cl.get(str(n), {})
             t = dict(lf.get('traits') or {})
-            redrawn = [k for k in ('leaf_mask', 'lesion_mask') if e.get(k)]
+            redrawn = [k for k in ('leaf_mask', 'lesion_mask') if e.get(k)] + sorted((e.get('outlines') or {}).keys())
             if redrawn:
                 got = self.leaf_masks(stem, rec, e, n, leaves_m, cls_m)
                 if got:
@@ -903,7 +946,7 @@ _QUEUE = _Queue()
 
 
 # --------------------------------------------------------------------------- drawing with corrections
-def overlay(project, stem, width=1400):
+def overlay(project, stem, width=1400, maps_only=False):
     """Annotated photo with the corrections applied (redrawn outlines, dish numbers, positions)."""
     p = project
     rec, v = p.record(stem), p.view(stem, detail=True)
@@ -918,7 +961,7 @@ def overlay(project, stem, width=1400):
     cl = p.corrections().get(stem, {}).get('leaves') or {}
     for l in v['leaves']:
         e = cl.get(str(l['n']), {})
-        if not (e.get('leaf_mask') or e.get('lesion_mask')):
+        if not (e.get('leaf_mask') or e.get('lesion_mask') or e.get('outlines')):
             continue
         got = p.leaf_masks(stem, rec, e, l['n'], leaves_m, cls_m)
         if not got:
@@ -926,11 +969,16 @@ def overlay(project, stem, width=1400):
         lf, les, c, (x, y) = got
         h, w = lf.shape
         if l['n'] < 1000:
+            if e.get('outlines'):
+                cls[lab == l['n']] = 0
             lab[lab == l['n']] = 0
         sub = lab[y:y + h, x:x + w]; sub[lf > 0] = l['n']
         csub = cls[y:y + h, x:x + w]
-        csub[(lf > 0) & (les > 0) & ~np.isin(csub, LS.LESION)] = LS.CLASS['soaked']
-        csub[(lf > 0) & (les == 0) & np.isin(csub, LS.LESION)] = LS.CLASS['healthy']
+        if e.get('outlines'):
+            csub[lab[y:y + h, x:x + w] == l['n']] = c[lab[y:y + h, x:x + w] == l['n']]
+        else:
+            csub[(lf > 0) & (les > 0) & ~np.isin(csub, LS.LESION)] = LS.CLASS['soaked']
+            csub[(lf > 0) & (les == 0) & np.isin(csub, LS.LESION)] = LS.CLASS['healthy']
     leaves = [dict(n=l['n'], centroid=l['centroid'] or [0, 0], position=('×' if l['excluded'] else l['position']),
                    plug=l['plug']) for l in v['leaves']]
     for l, row in zip(leaves, v['leaves']):
@@ -939,7 +987,28 @@ def overlay(project, stem, width=1400):
             if len(xs):
                 l['centroid'] = [float(xs.mean()), float(ys.mean())]
     conts = [dict(rec_c, dish=d['sample_id'] or d['dish']) for rec_c, d in zip(rec['containers'], v['dishes'])]
+    if maps_only:
+        return lab, cls
     return LS.draw_qc(bgr, lab, cls, leaves, conts, None, width=width)
+
+
+def tint_png(project, stem, width=1400):
+    """Transparent PNG with each pixel class in its colour (water-soaked, necrotic, mycelium, chlorotic, plug),
+    the classes inside the edited outlines, for the 'pixel colours' layer of the review page."""
+    got = overlay(project, stem, width, maps_only=True)
+    if got is None:
+        return None
+    lab, cls = got
+    H, W = cls.shape
+    hh = int(round(H * width / W))
+    cc = cv2.resize(cls, (width, hh), interpolation=cv2.INTER_NEAREST)
+    out = np.zeros((hh, width, 4), np.uint8)
+    for c, col in LS.COLOURS.items():
+        if c in (LS.CLASS['glare'],):
+            continue
+        out[cc == c, :3] = col
+        out[cc == c, 3] = 255
+    return cv2.imencode('.png', out)[1].tobytes()
 
 
 @lru_cache(maxsize=8)

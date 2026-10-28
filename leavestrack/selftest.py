@@ -79,6 +79,33 @@ def main():
         assert 0.3 < new['lesion_area_cm2'] / lf['lesion_area_cm2'] < 0.7, 'redrawn outline not used'
         assert p.undo_save(stem) and abs(next(l for l in p.view(stem)['leaves'] if l['n'] == lf['n'])['lesion_area_cm2'] - lf['lesion_area_cm2']) < 1e-6
         print('outline redraw and undo ok')
+        # the outline editor: shrink the lesion outline to half its width -> smaller lesion; necrotic part edited
+        from leavestrack import server as S
+        c = S.app.test_client(); pid = S.pid(str(p.path))
+        j = c.get(f'/api/p/{pid}/photo/{stem}/parts').get_json()
+        L0 = next(l for l in j['leaves'] if l['n'] == lf['n'])
+        assert set(L0['outlines']) == set(lesion.PARTS) and L0['outlines']['leaf'] and L0['outlines']['lesion'], L0['outlines'].keys()
+        les_poly = np.array(max(L0['outlines']['lesion'], key=len), float)
+        cx = les_poly.mean(0)
+        small = (cx + (les_poly - cx) * [0.5, 1.0]).tolist()
+        pv = c.post(f'/api/p/{pid}/photo/{stem}/parts_preview', json=dict(outlines=dict(L0['outlines'], lesion=[small]))).get_json()['traits']
+        r = c.post(f'/api/p/{pid}/photo/{stem}/parts', json=dict(leaves={str(lf['n']): dict(lesion=[small], necrotic=[])}))
+        assert r.status_code == 200, r.data
+        new = next(l for l in p.view(stem)['leaves'] if l['n'] == lf['n'])
+        print(f"edited lesion outline: {lf['lesion_area_cm2']:.2f} -> {new['lesion_area_cm2']:.2f} cm2 (preview {pv['lesion_area_cm2']:.2f}), necrotic {new['necrotic_area_cm2']:.2f}")
+        assert 0.35 < new['lesion_area_cm2'] / lf['lesion_area_cm2'] < 0.65 and abs(pv['lesion_area_cm2'] - new['lesion_area_cm2']) < 1e-6
+        assert new['necrotic_area_cm2'] == 0 and new['soaked_area_cm2'] > 0
+        assert c.get(f'/img/{pid}/tint/{stem}?w=600').status_code == 200
+        c.post(f'/api/p/{pid}/photo/{stem}/parts', json=dict(leaves={str(lf['n']): dict(lesion=None, necrotic=None)}))
+        back = next(l for l in p.view(stem)['leaves'] if l['n'] == lf['n'])
+        assert abs(back['lesion_area_cm2'] - lf['lesion_area_cm2']) < 1e-6, (back['lesion_area_cm2'], lf['lesion_area_cm2'])
+        # a leaf the app missed, drawn by hand
+        sq = [[100, 100], [400, 100], [400, 400], [100, 400]]
+        c.post(f'/api/p/{pid}/photo/{stem}/parts', json=dict(new=[dict(container=0, outlines=dict(leaf=[sq]))]))
+        added = [l for l in p.view(stem)['leaves'] if l['n'] >= 1000]
+        assert len(added) == 1 and abs(added[0]['leaf_area_cm2'] - 300 * 300 / rec['px_per_cm'] ** 2) < 0.05, added
+        assert p.undo_save(stem) and not [l for l in p.view(stem)['leaves'] if l['n'] >= 1000]
+        print('outline editor (lesion, necrotic, new leaf, undo) ok')
         assert E.overlay(p, stem, 800) is not None
         info = w.export_all()
         print('export:', info['path'], info['leaves'], 'leaves,', info['checks'], 'checks')

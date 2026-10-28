@@ -158,3 +158,21 @@ table.lv tr.exc td { opacity: .45; text-decoration: line-through; }
 .dishrow input { width: 70px; font-weight: 600; }
 .dishrow img { height: 56px; border-radius: 6px; background: #000; cursor: zoom-in; }
 .legend span { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 3px 0 10px; vertical-align: -1px; }
+
+/* outline editor on the review page */
+.edcol { min-width: 0; }
+.edbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.edbar .hint { margin-right: 2px; }
+.lay { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid #cfd8d3; border-radius: 14px;
+  font-size: 12.5px; cursor: pointer; user-select: none; color: #6b7a73; background: #fff; }
+.lay i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; opacity: .35; }
+.lay.on { color: #17241e; border-color: #2f7d5b; background: #eef7f2; }
+.lay.on i { opacity: 1; }
+#layers.photoonly .lay:not([data-l="photo_only"]) { opacity: .45; }
+.lay[data-l="photo_only"].on { background: #17241e; color: #fff; border-color: #17241e; }
+.edwrap { position: relative; border-radius: 8px; overflow: hidden; background: #14201a; }
+.edwrap canvas { display: block; width: 100%; touch-action: none; }
+.edlive { position: absolute; left: 10px; bottom: 10px; background: rgba(10, 18, 14, .78); color: #eef; font-size: 12.5px;
+  padding: 7px 10px; border-radius: 7px; line-height: 1.5; pointer-events: none; max-width: 70%; }
+.edlive:empty { display: none; }
+#edsave:disabled { opacity: .5; }
